@@ -114,25 +114,28 @@ or ended) hands a small job to one of three lanes, each a bounded queue served b
 incoming call's notice and the answer or decline that replaces it (200 jobs; one person each, urgent), one for missed
 calls and group calls' notices (200; a group's fan-out can be long), one for messages (1000). The route returns at once.
 An incoming call's notice never waits behind a fan-out, a call's notice never waits behind a message's, and a full lane
-drops its own new job only. The notices of events have a fourth lane of the same kind (200 jobs, two threads), because at
-nine o'clock there are many reminders at once, so a burst of messages never costs a call's notice (a notice is a hint: the page
-shows everything when opened). A job reads, in one short database session: the conversation, the recipients (the people
-the event's live frames go to, minus the actor, minus those who muted the conversation for a message), the devices of
-each (account active, `kept_until` not passed, session not revoked or ended by a sign-out nobody asked for; for a room
-that asks for a second factor, only devices whose sign-in had one, as the room's frames), which of them still have a
-sign-in (session standing, `until` more than a second away: a token that ends before the next read counts as ended),
-each person's choice of names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks
-in the cache. That session is closed before the first send: no database transaction is held while a push service is
-called. Before each send the administrator's switch is read again, and an incoming call's notice (or a group call's
-start) goes only while it is younger than its time to live and its call still rings (or still goes on). A long fan-out
-reads its devices again once a second has passed since the last read (or 20 sends): a device signed out or revoked
-meanwhile is not sent to, and one whose sign-in ended meanwhile gets the notice without names. A push service that
-answers 429 for a device is left alone for that device for the wait it asks for (Retry-After), or else for a wait that
-doubles from 30 seconds; either way for at most 10 minutes, so a service that asks for more cannot hold a call for
-longer. The service's other devices are still sent to: one device's limit holds back no one else's ring. Only when the
-same service answers 429 for three different devices within a minute is it left alone for every device, for the longest
-of those waits (again at most 10 minutes). Notices meanwhile are not sent. A device whose service answers 404 or 410 is
-deleted afterwards, in a second short session, and so is one whose address the rule refuses at send time.
+drops its own new job only, so a burst of messages never costs a call's notice (a notice is a hint: the page shows
+everything when opened). Reminders of events have a fourth lane of the same kind (200 jobs, two threads), because at
+nine o'clock there are many at once, and what people are told of an event otherwise has a fifth (200, two), so that
+neither takes room from the other. A reminder that finds no room is not lost: it stays written down as unsent, and the
+next look, a minute later, offers it again (app/core/calendar_reminders.py). A job reads, in one short database session:
+the conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
+conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or ended
+by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as the
+room's frames), which of them still have a sign-in (session standing, `until` more than a second away: a token that ends
+before the next read counts as ended), each person's choice of names, and then for each person the "in front" mark and
+the once-a-minute and once-a-call marks in the cache. That session is closed before the first send: no database
+transaction is held while a push service is called. Before each send the administrator's switch is read again, and an
+incoming call's notice (or a group call's start) goes only while it is younger than its time to live and its call still
+rings (or still goes on). A long fan-out reads its devices again once a second has passed since the last read (or 20
+sends): a device signed out or revoked meanwhile is not sent to, and one whose sign-in ended meanwhile gets the notice
+without names. A push service that answers 429 for a device is left alone for that device for the wait it asks for
+(Retry-After), or else for a wait that doubles from 30 seconds; either way for at most 10 minutes, so a service that
+asks for more cannot hold a call for longer. The service's other devices are still sent to: one device's limit holds
+back no one else's ring. Only when the same service answers 429 for three different devices within a minute is it left
+alone for every device, for the longest of those waits (again at most 10 minutes). Notices meanwhile are not sent. A
+device whose service answers 404 or 410 is deleted afterwards, in a second short session, and so is one whose address
+the rule refuses at send time.
 
 **Read elsewhere** (from 0.41.0, `after_read`). Reading a conversation hands a `read` job to the messages' lane. It is
 put aside for 20 seconds for each person and sign-in, so that what is read in a row goes in one push, and a second

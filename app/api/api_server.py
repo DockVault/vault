@@ -41835,6 +41835,12 @@ async def lifespan(app: FastAPI):
         await retention_task
     except asyncio.CancelledError:
         pass
+    # Before the pages' connections close: nobody's page would hear a reminder after that.
+    calendar_reminders_task.cancel()
+    try:
+        await calendar_reminders_task
+    except asyncio.CancelledError:
+        pass
     heartbeat_beater.stop()
     tripwire_decoys.stop_refresh()
     await asyncio.gather(_stop_live_sockets(), _stop_push_workers(), _media_watch.stop())

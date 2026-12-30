@@ -3,7 +3,9 @@ what goes to their devices (app/core/push_notices.py) and to their open pages. T
 with a clock of its own. tests/test_calendar_pg.py: two processes at once, and what the database reads for a look.
 """
 import json
+import queue
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -27,6 +29,7 @@ from app.core import web_push as wp
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
+LATER = pn.later
 AT = NINE[0]
 WHOLE = ((DAY, DAY + timedelta(days=1), 0),)
 
@@ -622,14 +625,117 @@ def test_a_look_goes_back_an_hour_or_to_a_little_before_the_last_one(told):
 def test_what_is_told_is_saved_first_so_an_end_in_between_tells_nobody_twice(told, monkeypatch):
     _event(told, told.bob)
 
-    def broken(_some):
-        assert len(_rows(told, "notice_ledger")) == 3       # another connection reads it already; two of them bob's
+    def broken(*_what):
+        # Another connection reads it already: two of them bob's, and for each that their devices wait for it.
+        assert (len(_rows(told, "notice_ledger")), len(_unsent(told))) == (5, 2)
         raise RuntimeError("the process ends")
-    monkeypatch.setattr(rem, "_tell", broken)
-    with pytest.raises(RuntimeError):
-        told.look(before(10))
-    monkeypatch.undo()
-    assert len(_rows(told, "notice_ledger")) == 3
+    with monkeypatch.context() as patch:
+        patch.setattr(rem, "_tell", broken)
+        with pytest.raises(RuntimeError):
+            told.look(before(10))
+    assert len(_rows(told, "notice_ledger")) == 5
+
+
+def _unsent(w):  # noqa: F811
+    return [row for row in _rows(w, "notice_ledger") if row["dedup_key"].startswith("calendar:unsent:")]
+
+
+@pytest.mark.parametrize("since", [None, 10])
+def test_what_waited_for_the_devices_when_its_process_ended_goes_out_once_with_the_right_words(told, since):
+    """The pages heard it before. ``since``: another process that runs on looks next, or one that has just started.
+    Mutations: the next look takes nothing up, or the first process sends what the second has taken up: each caught."""
+    _event(told, told.bob)
+    phone = _phone(told, told.bob)
+    assert len(told.look(before(10))) == 2 and len(_unsent(told)) == 2
+    from_the_first = list(told.jobs)
+    told.jobs.clear()
+    assert told.look(before(10, 20), before(10)) == [] and told.jobs == [], "the first may be at it still"
+    assert told.look(before(8), since and before(since)) == [], "their pages have heard it"
+    told.jobs[:0] = from_the_first
+    told.deliver()
+    told.jobs += from_the_first
+    told.deliver()
+    assert [notice["body"] for notice in _to(told, phone)] == ["You have an event in 8 minutes"]
+    assert _unsent(told) == []
+    assert told.look(before(7), before(8)) == [] and told.jobs == []
+
+
+def test_a_reminder_that_finds_no_room_goes_out_at_the_next_look_and_nobody_hears_it_twice(told, monkeypatch, capsys):
+    """And what people are told of an event otherwise takes no room from it."""
+    _event(told, told.bob)
+    phone = _phone(told, told.bob)
+    lanes = {name: queue.Queue(maxsize=1) for name in ("events", "reminders")}
+    for lane in lanes.values():
+        lane.put("full")
+    monkeypatch.setattr(pn, "_lanes", lanes)
+    monkeypatch.setattr(pn, "later", LATER)
+    assert len(told.look(before(10))) == 2
+    assert "waits for the next look" in capsys.readouterr().out
+    lanes["reminders"].get_nowait()
+    assert told.look(before(9), before(10)) == []
+    told.jobs.append(lanes["reminders"].get_nowait())
+    told.deliver()
+    assert [notice["body"] for notice in _to(told, phone)] == ["You have an event in 10 minutes"]
+    assert told.look(before(8), before(9)) == [] and lanes["reminders"].empty()
+
+
+@pytest.mark.parametrize("why", ["no device", "a page is in front", "they said no", "it has begun"])
+def test_nothing_waits_any_more_for_somebody_who_gets_no_notice(told, monkeypatch, why):
+    id_ = _event(told, told.bob)
+    _mine(told, told.ada, id_, -1)
+    if why != "no device":
+        _phone(told, told.bob)
+    told.look(before(10))
+    assert len(_unsent(told)) == 1
+    if why == "a page is in front":
+        pn.mark_here(told.bob, "a" * 16, True)
+    elif why == "they said no":
+        _answer(told, told.bob, id_, 1, "no")
+    elif why == "it has begun":
+        (job,) = told.jobs
+        monkeypatch.setattr(pn.time, "time", lambda: job.until - 0.5)
+    assert told.deliver() == [] and _unsent(told) == []
+
+
+def test_a_reminder_waits_while_the_push_service_asked_to_be_left_alone(told):
+    _event(told, told.bob)
+    phone = _phone(told, told.bob)
+    told.look(before(10))
+    pn._backoff[phone.endpoint] = pn._monotonic() + 600, 600
+    told.deliver()
+    assert _to(told, phone) == [] and len(_unsent(told)) == 1
+    pn._backoff.clear()
+    told.look(before(8), before(9))
+    told.deliver()
+    assert len(_to(told, phone)) == 1 and _unsent(told) == []
+
+
+def test_where_nobody_gets_notices_nothing_is_written_down_to_be_sent(told):
+    told.on = False
+    _event(told, told.bob)
+    assert len(told.look(before(10))) == 2 and _unsent(told) == []
+
+
+def test_of_two_wishes_that_wait_the_later_one_goes_out(told):
+    id_ = _event(told)
+    phone = _phone(told, told.ada)
+    _mine(told, told.ada, id_, 15)
+    assert told.look(before(15)) == [("ada", "in 15 minutes")]
+    _mine(told, told.ada, id_, 10)
+    assert told.look(before(10), before(11)) == [("ada", "in 10 minutes")] and len(told.jobs) == 2
+    told.deliver()
+    assert [notice["body"] for notice in _to(told, phone)] == ["You have an event in 10 minutes"]
+
+
+def test_a_look_ends_at_its_next_pause_when_the_server_ends_and_the_first_one_after_the_start_tells_the_rest(
+        told, monkeypatch):
+    monkeypatch.setattr(rem, "HANDFUL", 2)
+    for _ in range(3):
+        _event(told, told.bob, told.cyd)
+    with monkeypatch.context() as patch:
+        patch.setattr(told, "pauses", SimpleNamespace(append=lambda seconds: True))
+        assert len(told.look(before(10))) == told.count == 2
+    assert len(told.look(before(8))) == 7
 
 
 def test_many_are_read_in_handfuls_with_a_pause_between_and_each_is_told_once(told, monkeypatch):
@@ -769,7 +875,9 @@ def test_somebody_taken_out_while_many_are_being_told_is_not_told(told, monkeypa
 
 def test_reminders_have_a_lane_of_their_own(told, monkeypatch):
     assert {kind: pn._lane_of(kind) for kind in (pn.EVENT_SOON, pn.MESSAGE, pn.RING, pn.MISSED)} == {
-        pn.EVENT_SOON: "events", pn.MESSAGE: "messages", pn.RING: "rings", pn.MISSED: "calls"}
+        pn.EVENT_SOON: "reminders", pn.MESSAGE: "messages", pn.RING: "rings", pn.MISSED: "calls"}
+    assert {pn._lane_of(kind) for kind in pn.EVENT_WORDS} == {"events"}
+    assert pn._lane_size("reminders") == (pn.REMINDER_QUEUE_SIZE, pn.REMINDER_WORKERS)
     assert pn._lane_size("events") == (pn.EVENT_QUEUE_SIZE, pn.EVENT_WORKERS)
 
 
@@ -868,8 +976,15 @@ def test_the_loop_looks_at_every_full_minute_and_goes_on_after_an_error(monkeypa
         if len(looked) == 2:
             raise RuntimeError("one bad minute")
     monkeypatch.setattr(rem, "_minute", look)
+    monkeypatch.setattr(rem, "_ending", threading.Event())
+    rem._ending.set()                       # an earlier server's
+    asked = []
+    monkeypatch.setattr(rem.time, "time", lambda: asked.append(rem._ending.is_set()) or 1_000_000_060.5)
     with pytest.raises(asyncio.CancelledError):
         run_coroutine(rem.run_forever())
+    assert not any(asked) and rem._ending.is_set()
+    server = (ROOT / "app/api/api_server.py").read_text(encoding="utf-8")
+    assert server.index("calendar_reminders_task.cancel()") < server.index("await asyncio.gather(_stop_live_sockets()")
     assert len(looked) == 3 and slept[1] == pytest.approx(19.7)
     # Before the first one the pages of a vault that was restarted are given the time to come back.
     longest = re.search(r"^const APP_SOCKET_RETRY_MAX_MS = (\d+);$",
@@ -884,8 +999,9 @@ def test_a_minute_takes_its_turn_and_remembers_only_a_look_that_went_well(told, 
     monkeypatch.setattr(rem, "_looked", None)
     monkeypatch.setattr(rem, "_held", None)
 
-    def sweep(now, last, held):
+    def sweep(now, last, held, *, wait):
         since.append(last)
+        assert wait == rem._ending.wait
         if len(since) == 2:
             assert held == AT, "what the look before held back"
             raise RuntimeError

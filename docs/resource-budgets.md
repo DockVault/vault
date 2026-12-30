@@ -1271,13 +1271,17 @@ events in the same minute, on a vault in 512 MiB, a sign-in meanwhile took 84 ms
 against 85 and 270 ms with nothing due. The container held 247 MiB at most, against 238. The first notice went out after
 0.3 seconds and the last after 21: they are spread over the minute on purpose, and have threads of their own.
 
-**A reminder is lost rather than sent twice.** That is the side chosen: sending first and writing down afterwards would
-tell people twice after a restart. It is lost where
+**A reminder is neither sent twice nor forgotten.** What a person is to be told is written down first, and with it that
+their devices have not been told. That second mark goes right before the first of them is sent to, by whoever sends it.
+Where the notices find no room, or a web server ends before they are sent, the next look finds the mark and sends them
+with the words that are right by then. A reminder is lost where
 
-- a web server ends after it wrote the reminder down and before it sent it;
+- a web server is killed at the very moment it sends it. Sending first and taking the mark away afterwards would tell
+  people twice after that;
 - no web server ran at the moment it was due, nor in the hour after it, or the event has begun by then;
-- none of the person's pages was connected when it was sent, and no device of theirs gets notices. A web server that
-  starts waits 65 seconds before its first look, so that the pages it had are back by then;
+- none of the person's pages was connected when it was written down, and no device of theirs gets notices. A web server
+  that ends tells nobody anything more, and one that starts waits 65 seconds before its first look, so that the pages
+  it had are back by then;
 - an event has so many times that more than four of one person's fall into one hour: between two notices of one event
   that are equally long before it lie 15 minutes. What is held back comes after them, but no later than an hour after
   its moment and never once its time has begun;

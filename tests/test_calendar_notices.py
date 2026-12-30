@@ -562,7 +562,7 @@ def test_the_worker_knows_every_kind_and_tag():
     for kind in pn.EVENT_KINDS:
         assert f"'{kind}'" in kinds and pn.EVENT_TAGS[kind].split("-")[1] in tags.split("calendar-(?:")[1]
     assert set(pn.EVENT_WORDS) == {calendar_notices.kind_of(kind) for kind in calendar_notices._WORDS}
-    assert all(pn._lane_of(kind) == "events" for kind in pn.EVENT_KINDS)
+    assert all(pn._lane_of(kind) == "events" for kind in pn.EVENT_WORDS)
 
 
 # --------------------------------------------------------------------------- a vote ends soon
@@ -652,7 +652,7 @@ def test_nobody_is_told_of_a_vote(told, monkeypatch, what):
 def test_the_minutes_look_asks_for_votes_too(told, monkeypatch):
     looked = []
     monkeypatch.setattr(rem, "sweep_once",
-                        lambda now, since, held: looked.append(("events", since)) or rem.Swept(0, None))
+                        lambda now, since, held, wait: looked.append(("events", since)) or rem.Swept(0, None))
     monkeypatch.setattr(rem, "votes", lambda now, since: looked.append(("votes", since)))
     monkeypatch.setattr(rem, "_looked", DAY)
     rem._one_round()

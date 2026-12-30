@@ -131,6 +131,8 @@ CALL_QUEUE_SIZE = 200
 CALL_WORKERS = 2
 EVENT_QUEUE_SIZE = 200
 EVENT_WORKERS = 2
+REMINDER_QUEUE_SIZE = 200
+REMINDER_WORKERS = 2
 RING_QUEUE_SIZE = 200
 RING_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
@@ -693,6 +695,7 @@ class Job(NamedTuple):
     says: str = ""               # how soon an event begins, in words
     until: float = 0.0           # of no use from then on (time.time()); 0: no such moment
     about: tuple = ()            # for each recipient the event and which time of it: (person, event, seconds)
+    written: Optional[datetime] = None   # a reminder: the look that wrote it down as still to be sent
 
 
 def _brand_name(db) -> str:
@@ -1018,10 +1021,13 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
     them. It never says which event. A reminder names nobody either; the others are titled with who organises it, or
     who suggests another time (calendar_notices.shown_to), for a person who does not hide names, on a device whose
     sign-in lives."""
-    from app.core import calendar, calendar_notices
+    from app.core import calendar, calendar_notices, calendar_reminders
     if not push_settings.enabled() or not _present(db):
         return None
     reminder = job.kind == EVENT_SOON
+    if reminder:
+        # What another process or a later look has taken up is theirs to send.
+        job = job._replace(about=tuple(calendar_reminders.still_unsent(db, job.about, job.written)))
     devices = _devices(db, _still_told(db, job), now, second_factor_only=False, reminder=reminder)
     told = {uid for uid in sorted({str(d.user_id) for d, _alive in devices}) if due(job, uid)}
     allowances = {uid: _allowance(job, uid)[0] for uid in told if _allowance(job, uid) is not None}
@@ -1045,6 +1051,10 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
             _give_back(key)
         raise
     ttl, urgency = (int(job.until - time.time()), "high") if reminder else _ttl_and_urgency(job.kind)
+    if reminder:
+        # Whoever has no device to tell, or is not to be told, waits for nothing more.
+        sent_to = {item.user_id for item in sends} if ttl > 0 else set()
+        calendar_reminders.take(db, [one for one in job.about if one[0] not in sent_to], job.written)
     return _Plan(sends, ttl, urgency, allowances) if sends and ttl > 0 else None
 
 
@@ -1126,6 +1136,14 @@ def _in_the_call(job: Job, uid: str) -> bool:
             return uid in _joined(db, job.call_id)
     except Exception:  # noqa: BLE001 -- as a call that cannot be read: nobody is rung for it
         return True
+
+
+def _ours_to_send(job: Job, uid: str) -> bool:
+    """Whether the reminder in ``job`` is still this process's to send to ``uid``: it counts as sent with that, right
+    before their first device is asked. In a short session of its own."""
+    from app.core import calendar_reminders, database
+    with database.get_db_context() as db:
+        return calendar_reminders.take(db, [one for one in job.about if one[0] == uid], job.written)
 
 
 def _still_worth_sending(job: Job) -> bool:
@@ -1396,6 +1414,7 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
     started = checked = t0
     since_check = 0
     alive = None                  # device id -> its sign-in still lives, as last read again; None: as planned
+    ours: dict = {}               # of a reminder: person -> whether it is this process's to send (_ours_to_send)
     for item in plan.sends:
         if not _still_worth_sending(job):
             break
@@ -1422,6 +1441,10 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
         slot = READ_KEY + str(item.device_id) if item.closes else None
         if slot is not None and not _first_in(slot, READ_DAY_SECONDS):
             continue                      # told once today already
+        if job.kind == EVENT_SOON and item.user_id not in ours:
+            ours[item.user_id] = _ours_to_send(job, item.user_id)
+        if not ours.get(item.user_id, True):
+            continue                      # another process, or a later look, has it
         since_check += 1
         answer: dict = {}
         outcome = send(item.subscription, body, ttl=plan.ttl, urgency=plan.urgency, private_key=key,
@@ -1454,11 +1477,13 @@ def _sent(job: Job, item: _Send) -> None:
         _untell(item.device_id, item.closes)
 
 
-# Three lanes, each a bounded queue with its own threads, and a lane that is full drops its own new jobs: an incoming
+# Five lanes, each a bounded queue with its own threads, and a lane that is full drops its own new jobs: an incoming
 # call's notice, and the answer or decline that replaces it (one person each, urgent, worth sending for 45 seconds),
 # never wait behind a fan-out; a missed call's and a group call's notices (a group's fan-out can be long) never wait
 # behind a message's; a burst of messages never costs a call's notice. Reminders of events, which come for many people
-# in the same minute, have a lane of their own: nobody's message or call waits for them.
+# in the same minute, have a lane of their own: nobody's message or call waits for them. What people are told of an
+# event otherwise has another, so that neither takes room from the other. A reminder that finds its lane full is not
+# lost: it stays written down as unsent (app/core/calendar_reminders.py).
 RING_KINDS = frozenset({RING, ANSWERED, DECLINED})
 CALL_KINDS = frozenset({MISSED, GROUP_STARTED, GROUP_MISSED})
 _lanes: dict = {}
@@ -1469,6 +1494,8 @@ STOP_WAIT_SECONDS = 20
 
 
 def _lane_of(kind: str) -> str:
+    if kind == EVENT_SOON:
+        return "reminders"
     if kind in EVENT_KINDS:
         return "events"
     return "rings" if kind in RING_KINDS else "calls" if kind in CALL_KINDS else "messages"
@@ -1482,6 +1509,8 @@ def _lane_size(name: str) -> tuple:
         return CALL_QUEUE_SIZE, CALL_WORKERS
     if name == "events":
         return EVENT_QUEUE_SIZE, EVENT_WORKERS
+    if name == "reminders":
+        return REMINDER_QUEUE_SIZE, REMINDER_WORKERS
     return QUEUE_SIZE, WORKERS
 
 
@@ -1530,7 +1559,7 @@ def _started_again() -> None:
 
 def later(job: Job) -> None:
     """Hand ``job`` to this process's push workers and return at once. Never raises; a full lane drops the job (a
-    notice is a hint: the page shows everything when it is opened)."""
+    notice is a hint: the page shows everything when it is opened; a reminder is offered again by the next look)."""
     try:
         if not job.recipients or not push_settings.enabled():
             return
@@ -1547,7 +1576,8 @@ def later(job: Job) -> None:
                 _ring_on_way(job.call_id, -1)
             raise
     except queue.Full:
-        print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} was dropped")
+        print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} "
+              + ("waits for the next look" if job.kind == EVENT_SOON else "was dropped"))
     except Exception as exc:  # noqa: BLE001
         print(f"⚠ push: a notice was not queued ({type(exc).__name__})")
 
@@ -1556,7 +1586,8 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
     """Stop this process's push workers (the server's end, and each test's): each lane's jobs are sent first, what
     waits aside for a ring among them (still after its ring: deliver waits for it as long as the job's own wait has
     left), then each thread takes the stop mark and returns, and so does the push-held thread; waits for them, at most
-    ``seconds``. What was not sent by then is lost with the process, and said in the log."""
+    ``seconds``. What was not sent by then is lost with the process, and said in the log; a reminder goes out after the
+    next start, while it is of use."""
     global _stopping
     with _lanes_lock:
         lanes = dict(_lanes)
@@ -1612,12 +1643,12 @@ def after_message(conversation_id, actor_id, recipients) -> None:
     later(Job(MESSAGE, str(conversation_id), str(actor_id), _ids(recipients)))
 
 
-def after_event_soon(says: str, until: datetime, about) -> None:
+def after_event_soon(says: str, until: datetime, about, written: datetime) -> None:
     """Events begin ``says`` ("in 10 minutes"); ``about``: who is told, of which event and which time of it. Of no use
-    from ``until`` (naive UTC) on."""
+    from ``until`` (naive UTC) on. ``written``: the look that wrote them down as still to be sent."""
     about = tuple(about)
     later(Job(EVENT_SOON, "", None, _ids(dict.fromkeys(person for person, _event, _starts in about)), says=says,
-              until=until.replace(tzinfo=timezone.utc).timestamp(), about=about))
+              until=until.replace(tzinfo=timezone.utc).timestamp(), about=about, written=written))
 
 
 def after_event(kind: str, actor_id, event_id, people) -> None:

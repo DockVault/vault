@@ -19,6 +19,7 @@
   * what waits for somebody is found in their own events, by the times of each from a month ago on;
   * two processes look for reminders at once: each person is told once; an account deleted meanwhile is left out, and
     the others with it are told; and a look reads the times of its moment through their index, not every event;
+  * one process sends a reminder while another takes it up as left behind: one of the two sends it;
   * a past event whose time to be kept is over goes, with the server's copy of its key, and its id is written down;
   * the server's copies of keys go with an event, and with a note, that the database itself deletes with an account.
 
@@ -51,7 +52,7 @@ from app.core import calendar_busy as busy  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
 from app.core import calendar_gone, calendar_read  # noqa: E402
 from app.core import calendar_reminders as rem  # noqa: E402
-from app.core import models as m, settings_registry  # noqa: E402
+from app.core import models as m, push_settings, settings_registry  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -493,11 +494,11 @@ def _to_be_told(w, now):
         return [one for some in rem.due(db, now - timedelta(minutes=2), now) for one in some if one.user_id in ours]
 
 
-def _claims(some, now):
+def _claims(some, now, again=False):
     def work(db):
-        mine, _held = rem._claim(db, some, now - timedelta(minutes=2), now)
+        got = rem._claim(db, some, now - timedelta(minutes=2), now)
         db.commit()
-        return {one.user_id for one in mine}
+        return {one.user_id for one in (got.again if again else got.now)}
     return work
 
 
@@ -515,6 +516,29 @@ def test_two_processes_tell_each_person_once(w):
     some = _to_be_told(w, now)
     assert {one.user_id for one in some} == {w.ada, w.bob}
     assert _second_waits_for_first(w, _claims(some, now), _claims(some[::-1], now)) == ({w.ada, w.bob}, set())
+
+
+@pytest.mark.parametrize("sent_first", [True, False])
+def test_a_reminder_is_sent_by_whoever_has_it_or_by_whoever_takes_it_up(w, monkeypatch, sent_first):
+    """The devices of ada and bob wait for theirs in one process, and the look of another finds that they do. Mutation:
+    what is taken up is written anew rather than changed: caught, as bob is told twice."""
+    monkeypatch.setattr(push_settings, "enabled", lambda: True)
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    with w.factory() as db:
+        assert _claims(some, now)(db) == {w.ada, w.bob}
+    bobs = [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at)) for one in some if one.user_id == w.bob]
+
+    def sends(db):
+        its_turn = rem.take(db, bobs, now)
+        db.commit()
+        return its_turn
+    takes_up = _claims(some, now + timedelta(minutes=2), again=True)
+    if sent_first:
+        assert _second_waits_for_first(w, sends, takes_up) == (True, {w.ada})
+    else:
+        assert _second_waits_for_first(w, takes_up, sends) == ({w.ada, w.bob}, False)
 
 
 def test_an_account_deleted_while_it_is_told_leaves_the_others_told(w):

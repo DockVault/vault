@@ -20,9 +20,12 @@ Where an event gave the server only its months nobody is reminded.
 - When: as the person set it for the event, else as their calendar says, always one of AHEAD. A whole day has no
   moment: it is counted from when the person begins to work (CalendarBook), in the time zone they gave, and without one
   the server cannot know their day and does not remind them of it.
-- Once: what is told is written down first (the notice ledger, one row for each person, time and choice) and sent after
-  that is saved. Two processes, a restart or a slow minute never tell anybody twice; a process that ends between the
-  two loses the word. That is meant: a reminder is lost rather than sent twice (docs/resource-budgets.md).
+- Once: what is told is written down first (the notice ledger, one row for each person, time and choice), and the
+  person's open pages hear of it at once. For their devices a second row says that it has not gone there yet (unsent):
+  whoever takes that row away is the one who sends it, right before the first device is asked. So two processes, a
+  restart or a slow minute never tell anybody twice, and what found no room, or was still waiting when its process
+  ended, is there at the next look: it goes out with the words that are right by then, while it is of use. Only what is
+  on its way at the very moment a process is killed is lost: it is not sent twice either (docs/resource-budgets.md).
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.
@@ -37,6 +40,7 @@ What was looked at last, and since when something is held back, is remembered on
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -70,6 +74,7 @@ A_DAY, AN_HOUR = timedelta(days=1), timedelta(hours=1)
 # second (A_BIT).
 BETWEEN, A_BIT = timedelta(minutes=15), timedelta(seconds=30)
 FIRST = "first"                      # what the ledger has for somebody who has not answered, in place of a time
+UNSENT = f"{KEY}:unsent"             # before an event and one time of it: the reminder has not gone to the devices yet
 # "Tomorrow" is wrong once it is: how long a browser's push service may keep such a word at most.
 KEPT = timedelta(hours=6)
 
@@ -94,9 +99,19 @@ class Due(NamedTuple):
         time_ = f"{_of(self.whole_id)}:{self.event_id}:{cf.seconds(self.starts_at)}:{self.ahead}"
         return (time_,) if self.answered else (f"{_of(self.whole_id)}:{FIRST}", time_)
 
+    @property
+    def unsent(self) -> Tuple[uuid.UUID, str]:
+        return self.user_id, unsent(self.event_id, cf.seconds(self.starts_at))
+
 
 def _of(whole_id) -> str:
     return f"{KEY}:{whole_id}"
+
+
+def unsent(event_id, starts: int) -> str:
+    """What the ledger has until a reminder of that time goes to the person's devices, whatever they wished: of two
+    that wait the later one is sent."""
+    return f"{UNSENT}:{event_id}:{starts}"
 
 
 def on() -> bool:
@@ -277,16 +292,20 @@ def still_wanted(db, about: Iterable[Tuple[str, str, int]]) -> Set[str]:
 # --------------------------------------------------------------------------- telling
 
 class Told:
-    """When some people were told of which events, and how long ahead, not long before ``now``."""
+    """When some people were told of which events, and how long ahead, not long before ``now``, and which of that has
+    not gone to their devices."""
 
     def __init__(self, db, people, keys, now: datetime):
         from sqlalchemy import or_
         from app.core.models import NoticeLedger
-        self.keys, self.when = set(), {}
+        self.keys, self.when, self.unsent = set(), {}, {}
         for user_id, key, at in db.query(
                 NoticeLedger.user_id, NoticeLedger.dedup_key, NoticeLedger.created_at).filter(
                 NoticeLedger.user_id.in_(people), NoticeLedger.dedup_key.like(f"{KEY}:%"),
                 or_(NoticeLedger.dedup_key.in_(keys), NoticeLedger.created_at > now - LATE - BETWEEN)):
+            if key.startswith(f"{UNSENT}:"):
+                self.unsent[cal.as_id(user_id), key] = at
+                continue
             self.keys.add((cal.as_id(user_id), key))
             self.add(cal.as_id(user_id), key, at)
 
@@ -301,18 +320,29 @@ class Told:
                    for at in self.when.get((one.user_id, str(one.whole_id), ahead), ()))
 
 
-def _claim(db, some: List[Due], first: datetime, now: datetime) -> Tuple[List[Due], List[Due]]:
-    """Of ``some``, those to be told now, written down as told, and those held back because the person was told of the
-    event less than BETWEEN before. What has been told is left out before that, so it holds nothing back by itself.
-    Whose moment came by ``first`` is told only if it was held back then. The accounts are held so that one deleted
-    meanwhile is left out and takes nobody else's word with it."""
+class Claimed(NamedTuple):
+    now: List[Due]                   # to be told now, and written down as told
+    again: List[Due]                 # told by an earlier look, but not sent to their devices since
+    held: List[Due]                  # held back: the person was told of the event less than BETWEEN before
+
+
+def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
+    """What becomes of ``some``. What has been told is left out before anything is held back, so it holds nothing back
+    by itself. Whose moment came by ``first`` is told only if it was held back then. The accounts are held so that one
+    deleted meanwhile is left out and takes nobody else's word with it."""
+    from sqlalchemy import tuple_, update
+    from app.core import push_settings
     from app.core.models import NoticeLedger, User
     people = {user.id for user in db.query(User).filter(User.id.in_({one.user_id for one in some})).order_by(
         User.id).with_for_update(read=True, key_share=True) if cal.refusal(user) is None}
     told = Told(db, people, {key for one in some for key in one.keys}, now)
-    mine, held = [], []
+    mine, again, held = [], [], []
     for one in some:
-        if one.user_id not in people or any((one.user_id, key) in told.keys for key in one.keys):
+        if one.user_id not in people:
+            continue
+        if any((one.user_id, key) in told.keys for key in one.keys):
+            if told.unsent.pop(one.unsent, now) < now - A_BIT:
+                again.append(one)
             continue
         if one.moment <= first and not (one.held_until > now and told.since(one, one.moment - BETWEEN)):
             continue
@@ -323,30 +353,80 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Tuple[List[Du
         for key in one.keys:
             told.keys.add((one.user_id, key))
             told.add(one.user_id, key, now)
-    if not mine:
-        return [], held
     if db.get_bind().dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
     else:
         from sqlalchemy.dialects.sqlite import insert
-    new = db.execute(insert(NoticeLedger).values([
-        {"id": uuid.uuid4(), "user_id": one.user_id, "dedup_key": key, "created_at": now}
-        for one in mine for key in one.keys]
-    ).on_conflict_do_nothing().returning(NoticeLedger.user_id, NoticeLedger.dedup_key)).all()
-    new = {(cal.as_id(user_id), key) for user_id, key in new}
-    return [one for one in mine if all((one.user_id, key) in new for key in one.keys)], held
+    where = NoticeLedger.user_id, NoticeLedger.dedup_key
+
+    def rows(those):
+        return insert(NoticeLedger).values([
+            {"id": uuid.uuid4(), "user_id": user_id, "dedup_key": key, "created_at": now} for user_id, key in those])
+
+    def which(result) -> set:
+        return {(cal.as_id(user_id), key) for user_id, key in result}
+    if mine:
+        new = which(db.execute(rows((one.user_id, key) for one in mine for key in one.keys).on_conflict_do_nothing(
+            ).returning(*where)))
+        mine = [one for one in mine if all((one.user_id, key) in new for key in one.keys)]
+    if mine and push_settings.enabled():
+        # One that waits still, of a wish for another time ahead, is this one from now on.
+        db.execute(rows({one.unsent for one in mine}).on_conflict_do_update(
+            index_elements=where, set_={"created_at": now}))
+    if again:
+        # Only what is there still: whoever sends it meanwhile has taken it away.
+        there = which(db.execute(update(NoticeLedger).where(
+            tuple_(*where).in_([one.unsent for one in again]), NoticeLedger.created_at < now - A_BIT).values(
+            created_at=now).returning(*where).execution_options(synchronize_session=False)))
+        again = [one for one in again if one.unsent in there]
+    return Claimed(mine, again, held)
 
 
-def _tell(some: List[Due]) -> None:
+def _any_unsent(db, now: datetime) -> bool:
+    """Whether a look before this one left something that has not gone to the devices: no room was there for it, or its
+    process ended."""
+    from app.core import push_settings
+    from app.core.models import NoticeLedger
+    return push_settings.enabled() and db.query(NoticeLedger.id).filter(
+        NoticeLedger.created_at > now - LATE, NoticeLedger.created_at < now - A_BIT,
+        NoticeLedger.dedup_key.like(f"{UNSENT}:%")).first() is not None
+
+
+def _unsent_rows(db, about: Iterable[Tuple[str, str, int]], written: datetime):
+    from sqlalchemy import tuple_
+    from app.core.models import NoticeLedger
+    return db.query(NoticeLedger).filter(NoticeLedger.created_at == written, tuple_(
+        NoticeLedger.user_id, NoticeLedger.dedup_key).in_(
+        [(uuid.UUID(person), unsent(event, starts)) for person, event, starts in about]))
+
+
+def still_unsent(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> Set[Tuple[str, str, int]]:
+    """Of ``about`` (person, event, which time of it), what the look at ``written`` left to be sent and nobody has sent
+    or taken up since."""
+    about = set(about)
+    there = {(str(row.user_id), row.dedup_key) for row in _unsent_rows(db, about, written)} if about else set()
+    return {one for one in about if (one[0], unsent(*one[1:])) in there}
+
+
+def take(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> bool:
+    """``about`` counts as sent from now on. Whether any of it was still to be sent: False where another process, or a
+    later look, has it. Does not commit."""
+    about = list(about)
+    return bool(about) and _unsent_rows(db, about, written).delete(synchronize_session=False) > 0
+
+
+def _tell(some: List[Due], again: List[Due], now: datetime) -> None:
+    """``some`` are told on their open pages and on their devices, ``again`` on their devices alone. Whatever finds no
+    room there stays unsent."""
     from app.core import push_notices
     cal.publish({"event_id": str(one.event_id), "starts_at": cf.seconds(one.starts_at), "says": one.says,
                  "owner_user_id": str(one.user_id)} for one in some)
     alike: Dict[tuple, List[Due]] = {}
-    for one in some:
+    for one in some + again:
         alike.setdefault((one.says, one.until), []).append(one)
     for (says, until), ones in alike.items():
         push_notices.after_event_soon(says, until, [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at))
-                                                    for one in ones])
+                                                    for one in ones], now)
 
 
 class Swept(NamedTuple):
@@ -357,7 +437,9 @@ class Swept(NamedTuple):
 
 def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None, held: Optional[datetime] = None, *,
                wait=time.sleep) -> Swept:
-    """Tell everybody whose moment came since ``since`` (at most LATE ago), and whom the look before held back."""
+    """Tell everybody whose moment came since ``since`` (at most LATE ago), whom the look before held back, and whose
+    devices have not been told. ``wait`` is the pause between two handfuls: it answers True where the server is ending,
+    and then the rest is left to the first look after the next start."""
     from app.core.database import get_db_context
     if not on():
         return Swept(0, None)
@@ -365,16 +447,17 @@ def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None,
     first = max(now - LATE, since - OVERLAP) if since is not None else now - LATE
     count, back, began = 0, [], time.monotonic()
     with get_db_context() as db:
-        for some in due(db, max(now - LATE, min(first, held - A_BIT)) if held is not None else first, now):
-            mine, later = _claim(db, some, first, now)
+        look_from = min(first, held - A_BIT) if held is not None else first
+        for some in due(db, now - LATE if _any_unsent(db, now) else max(now - LATE, look_from), now):
+            mine, again, later = _claim(db, some, first, now)
             db.commit()                       # written down before anybody is told
             back += [one.moment for one in later]
-            if mine:
-                _tell(mine)
+            if mine or again:
+                _tell(mine, again, now)
                 count += len(mine)
                 # Not between the two above: who is written down is told at once.
-                if len(some) == HANDFUL and time.monotonic() - began < SPREAD_MOST:
-                    wait(SPREAD)
+                if len(some) == HANDFUL and time.monotonic() - began < SPREAD_MOST and wait(SPREAD):
+                    break
     return Swept(count, min(back, default=None))
 
 
@@ -415,12 +498,13 @@ def votes(now: Optional[datetime] = None, since: Optional[datetime] = None) -> i
 _executor: Optional[ThreadPoolExecutor] = None
 _looked: Optional[datetime] = None
 _held: Optional[datetime] = None
+_ending = threading.Event()          # the server ends: nothing more is written down as told
 
 
 def _one_round() -> None:
     global _looked, _held
     now = datetime.utcnow()
-    _held = sweep_once(now, _looked, _held).held
+    _held = sweep_once(now, _looked, _held, wait=_ending.wait).held
     votes(now, _looked)
     _looked = now
 
@@ -432,18 +516,23 @@ def _minute() -> None:
 
 
 async def run_forever() -> None:
-    """The web process's loop: a look at every full minute, on a thread of its own. Survives any error."""
+    """The web process's loop: a look at every full minute, on a thread of its own. Survives any error. Ended, it ends
+    the look that is under way at its next pause: nobody's page would hear of the rest."""
     global _executor
     from app.core.safe_log import safe_event
     if _executor is None:
         _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-reminders")
     loop = asyncio.get_running_loop()
-    await asyncio.sleep(PAGES_BACK)
-    while True:
-        await asyncio.sleep(EVERY - time.time() % EVERY + 0.2)
-        try:
-            await loop.run_in_executor(_executor, _minute)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            safe_event("calendar-reminders.loop.failed", e)
+    _ending.clear()
+    try:
+        await asyncio.sleep(PAGES_BACK)
+        while True:
+            await asyncio.sleep(EVERY - time.time() % EVERY + 0.2)
+            try:
+                await loop.run_in_executor(_executor, _minute)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                safe_event("calendar-reminders.loop.failed", e)
+    finally:
+        _ending.set()
