@@ -1271,21 +1271,33 @@ events in the same minute, on a vault in 512 MiB, a sign-in meanwhile took 84 ms
 against 85 and 270 ms with nothing due. The container held 247 MiB at most, against 238. The first notice went out after
 0.3 seconds and the last after 21: they are spread over the minute on purpose, and have threads of their own.
 
-**A reminder is neither sent twice nor forgotten.** What a person is to be told is written down first, and with it that
-their devices have not been told. That second mark goes right before the first of them is sent to, by whoever sends it.
-Where the notices find no room, or a web server ends before they are sent, the next look finds the mark and sends them
-with the words that are right by then. A reminder is lost where
+**A reminder is told at one place at least, and nowhere twice.** What a person is to be told is written down first, and
+with it that nobody knows yet that they were told. That second mark goes once a page in front of the person has shown
+the reminder, or right before the first of their devices is sent to. As long as it stands, the look of each minute
+offers the reminder again to the person's pages and devices, with the words that are right by then: for an hour after
+its moment, and no later than five minutes after the event has begun. Where a device's push service did not take the
+notice the mark comes back, and that device is asked again, but no device that has got it. A page that has shown a
+reminder does not show it a second time, also after it was loaded anew. A web server that ends tells nobody anything
+more, and one that starts waits 65 seconds before its first look, so that the pages it had are back by then.
 
-- a web server is killed at the very moment it sends it. Sending first and taking the mark away afterwards would tell
-  people twice after that;
-- no web server ran at the moment it was due, nor in the hour after it, or the event has begun by then;
-- none of the person's pages was connected when it was written down, and no device of theirs gets notices. A web server
-  that ends tells nobody anything more, and one that starts waits 65 seconds before its first look, so that the pages
-  it had are back by then;
+A reminder is lost where
+
+- a web server is killed after it took the mark away and before the push service answered. Sending first and taking the
+  mark away afterwards would tell people twice after that;
+- no web server ran at the moment it was due, nor in the hour after it, or the event began more than five minutes
+  before the next look;
+- in all that time no page was in front of the person, and none of their devices gets notices or could be reached;
+- the notice went out to the person's only device, no answer came back, and the device did not get it. It is not sent
+  again, as the device may well have it; a page in front of the person still shows it;
+- one time of a series gets words or people of its own more than two minutes after the reminder's moment, and nobody
+  had been told by then. It is an event of its own from then on, and what was due before it was made is not told;
 - an event has so many times that more than four of one person's fall into one hour: between two notices of one event
   that are equally long before it lie 15 minutes. What is held back comes after them, but no later than an hour after
   its moment and never once its time has begun;
 - somebody has not answered: they are told of an event once, whatever number of times it has.
+
+A device says a reminder twice only where the cache was emptied between two tries, as the cache keeps which devices have
+got it, or where the vault did not hear from a page on that device, at two looks in a row, that it had shown it.
 
 ## When people are busy
 

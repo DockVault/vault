@@ -117,8 +117,8 @@ An incoming call's notice never waits behind a fan-out, a call's notice never wa
 drops its own new job only, so a burst of messages never costs a call's notice (a notice is a hint: the page shows
 everything when opened). Reminders of events have a fourth lane of the same kind (200 jobs, two threads), because at
 nine o'clock there are many at once, and what people are told of an event otherwise has a fifth (200, two), so that
-neither takes room from the other. A reminder that finds no room is not lost: it stays written down as unsent, and the
-next look, a minute later, offers it again (app/core/calendar_reminders.py). A job reads, in one short database session:
+neither takes room from the other. A reminder that finds no room is not lost: it stays written down as still to be
+told, and the next look, a minute later, offers it again (below). A job reads, in one short database session:
 the conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
 conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or ended
 by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as the
@@ -133,9 +133,23 @@ without names. A push service that answers 429 for a device is left alone for th
 (Retry-After), or else for a wait that doubles from 30 seconds; either way for at most 10 minutes, so a service that
 asks for more cannot hold a call for longer. The service's other devices are still sent to: one device's limit holds
 back no one else's ring. Only when the same service answers 429 for three different devices within a minute is it left
-alone for every device, for the longest of those waits (again at most 10 minutes). Notices meanwhile are not sent. A
-device whose service answers 404 or 410 is deleted afterwards, in a second short session, and so is one whose address
-the rule refuses at send time.
+alone for every device, for the longest of those waits (again at most 10 minutes). Notices meanwhile are not sent,
+except that reminders of events wait (below). A device whose service answers 404 or 410 is deleted afterwards, in a
+second short session, and so is one whose address the rule refuses at send time.
+
+**Reminders of events are tried again** (app/core/calendar_reminders.py). Every other notice is sent once or not at all.
+A reminder that no page in front of the person has shown and no device has got is offered again by the look of each
+minute, for an hour after its moment and no later than five minutes after the event has begun. While a page is in front
+of the person it is left to that page, which says so once it has shown it (`POST /calendar/events/{id}/reminded`). A
+page that has not said so at two looks holds the devices back no longer: they are told at the third. The devices are
+sent to one person after the other, and right before the first of a person's the reminder counts as told. Where a push
+service then answers 429 or an error of its own, or cannot be reached, it is written down again as still to be told, and
+the next look asks that device alone: the cache keeps for two hours which devices have got which reminder (`push:soon:`
+in docs/data-inventory.md). One that takes longer than a second to fail is asked again for that device after 30 seconds,
+and then after a wait that doubles up to 10 minutes, so that a service that does not answer does not hold up everybody
+else's reminders each minute. Where the notice went out and only the answer did not come, the device may have it: it is
+not asked again, but a page may still show the reminder. When a reminder is lost all the same is in
+docs/resource-budgets.md, "Reminders of events".
 
 **Read elsewhere** (from 0.41.0, `after_read`). Reading a conversation hands a `read` job to the messages' lane. It is
 put aside for 20 seconds for each person and sign-in, so that what is read in a row goes in one push, and a second
