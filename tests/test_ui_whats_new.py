@@ -42,7 +42,8 @@ RING, WORDS = ".wn-show-ring", ".wn-show-box"
 # The people the tests make there may have more vaults, zero-knowledge ones too, and publish links (HOST_GRANTS in
 # tests/conftest.py).
 ON_A_PERSONAL_ONE = {"photos", "chats", "push", "links", "vault-groups", "administration-on-demand",
-                     "zero-knowledge", "post-quantum-key", "calendar", "calendar-choice", "notes-encryption"}
+                     "zero-knowledge", "post-quantum-key", "passkey-offer", "calendar", "calendar-choice",
+                     "notes-encryption"}
 
 
 def _told_in(highlight):
