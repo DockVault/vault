@@ -316,17 +316,18 @@ def test_a_conversation_between_two_is_made_once_whoever_starts_it(room):
 def test_messages_are_sealed_at_rest_and_read_back_in_order(room):
     w = room
     cid, _ = _direct(w, w.ada, w.bob)
-    for text in ("one", "two", "three"):
+    said = ["number one", "number two", "number three"]        # with a space, which no sealed text can hold
+    for text in said:
         _say(w, w.ada, cid, text)
     raw = [r["enc_body"] for r in _rows(w, "chat_messages")]
-    assert all(r and r.startswith("chenc1:") and "two" not in r for r in raw)
-    assert _texts(w, w.bob, cid) == ["one", "two", "three"]
+    assert all(r and r.startswith("chenc1:") and not any(text in r for text in said) for r in raw)
+    assert _texts(w, w.bob, cid) == said
     assert _page(w, w.bob, cid, limit=2)["has_older"] is True
     newest = _page(w, w.bob, cid, limit=2)["messages"]
     older = _page(w, w.bob, cid, before=newest[0]["seq"])["messages"]
-    assert [x["text"] for x in older + newest] == ["one", "two", "three"]
+    assert [x["text"] for x in older + newest] == said
     after = _page(w, w.bob, cid, after=newest[0]["seq"])["messages"]
-    assert [x["text"] for x in after] == ["three"]
+    assert [x["text"] for x in after] == said[2:]
 
 
 def test_a_title_sealed_at_rest_and_a_body_bound_to_its_row(room):
