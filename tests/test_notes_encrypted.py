@@ -5,6 +5,7 @@ for an encrypted note in tests/test_note_encryption_shape.py."""
 import base64
 import hashlib
 import json
+import threading
 import uuid
 from datetime import datetime
 
@@ -589,22 +590,50 @@ def test_what_is_kept_beside_is_told_from_the_database_and_not_from_the_request(
 
 
 def test_a_note_from_under_a_higher_limit_can_be_encrypted(w, ann, monkeypatch):
-    """Mutation: today's limit asked for: caught. Longer than any deployment ever allowed is still refused."""
-    one = readable(w, ann)
+    """Mutation: today's limit asked for: caught. Longer than the note can have made it is refused: what a short one is
+    to be replaced by is no longer than a short one."""
+    one, two = readable(w, ann, body="x" * 8000), readable(w, ann)
     w.blob = {"note_max_chars": 100}
     sealed = sn.sealed(8 * ne.BLOCK_STEP)
     beside(w, ann, one, sealed=sealed)
     assert confirm(w, ann, one, sealed)[0] == 200
-    most = ne.block_of(ne.most_sealed_bytes(1_000_000 + 255))
+    most = ne.block_of(ne.most_sealed_bytes(100 + 255))
+    beside(w, ann, two, sealed=sn.sealed(most))
+    before = row(w, two)
+    for longer in (ne.block_for(most + 1), 8 * ne.BLOCK_STEP):
+        got = ask(w, ann, "PUT", f"/notes/{two}/beside", revision=1, sealed=sn.sealed(longer))
+        assert reason(got, 400) == "note_too_long" and row(w, two) == before
+    w.blob = {"note_max_chars": 1_000_000}              # the most that can be allowed
 
     async def signed_in(_authorization):                # asked before a body this long is read
         return live_session.LIVE
     monkeypatch.setattr(live_session, "caller_state", signed_in)
-    two = readable(w, ann)
-    beside(w, ann, two, sealed=sn.sealed(most))
-    before = row(w, two)
-    got = ask(w, ann, "PUT", f"/notes/{two}/beside", revision=1, sealed=sn.sealed(most + ne.BLOCK_STEP))
-    assert reason(got, 400) == "note_too_long" and row(w, two) == before
+    beside(w, ann, two, sealed=sn.sealed(ne.block_of(ne.most_sealed_bytes(1_000_000 + 255))))
+
+
+def test_a_long_text_is_read_aside_and_never_for_a_note_that_is_not_ones_own(w, ann, monkeypatch):
+    """Mutations: any of the three reads it on the event loop, or the note is looked for after its text was read: each
+    caught."""
+    ben, mine, read, checked = person(w, name="ben"), readable(w, ann), [], ne.checked
+
+    def seen(*given, **more):
+        read.append(threading.current_thread().name)
+        return checked(*given, **more)
+    monkeypatch.setattr(ne, "checked", seen)
+
+    async def signed_in(_authorization):                # asked before a body this long is read
+        return live_session.LIVE
+    monkeypatch.setattr(live_session, "caller_state", signed_in)
+    long, new = sn.sealed(32 * ne.BLOCK_STEP), str(uuid.uuid4())
+    for note, who in ((str(uuid.uuid4()), ann), (mine, ben)):
+        got = ask(w, who, "PUT", f"/notes/{note}/beside", revision=1, words_sha256="0" * 64, sealed=long)
+        assert got[0] == 404 and read == []
+    for method, path, body in (("PUT", f"/notes/{mine}/beside", {"revision": 1}), ("POST", "/notes", {"id": new}),
+                               ("PATCH", f"/notes/{new}", {"revision": 1})):
+        assert ask(w, ann, method, path, sealed=long, **body)[0] == 200, path
+        (thread,) = read
+        assert thread.startswith("stored-bytes"), path
+        read.clear()
 
 
 def test_an_encrypted_note_is_held_to_the_length_limit_as_far_as_its_block_tells(w, ann):

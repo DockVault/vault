@@ -27102,6 +27102,17 @@ def _checked_sealed(db, sealed: NoteSealed, most: Optional[int] = None, more: in
                             status.HTTP_400_BAD_REQUEST)
 
 
+# An encrypted text of more characters of base64 than these is read in a thread.
+_LONG_SEALED_TEXT = 64 * 1024
+
+
+async def _checked_sealed_aside(sealed: NoteSealed, most: int) -> tuple:
+    """_checked_sealed for a route on the event loop: a long text is read in a thread (app/core/off_loop.py)."""
+    if len(sealed.text) <= _LONG_SEALED_TEXT:
+        return _checked_sealed(None, sealed, most)
+    return await off_loop.run_to_end(_checked_sealed, None, sealed, most)
+
+
 def _most_note_characters(db, note, is_encrypted: bool) -> int:
     """How many characters an encrypted copy of ``note`` may have: what the setting says, or what the note itself was
     allowed when it was saved. How many an encrypted one has only its owner knows: at most what its block holds."""
@@ -27308,7 +27319,7 @@ async def create_note(
         _refuse_encrypting_a_note(db, current_user)
         _refuse_another_key(db, current_user, body.sealed.key_sha384)
         n = Note(id=body.id, owner_id=current_user.id, revision=1, adopted=True)
-        _make_encrypted(n, *_checked_sealed(db, body.sealed))
+        _make_encrypted(n, *await _checked_sealed_aside(body.sealed, _note_max_chars(db)))
     else:
         title, text = _clean_note_fields(body.title, body.body, _note_max_chars(db))
         if not title and not text:
@@ -27377,7 +27388,7 @@ async def update_note(
     if (body.sealed is not None or body.readable) and body.revision is None:
         raise _note_refused("note_revision_needed", "Say which revision of the note this is.",
                             status.HTTP_400_BAD_REQUEST)
-    sealed = _checked_sealed(db, body.sealed) if body.sealed is not None else None
+    sealed = await _checked_sealed_aside(body.sealed, _note_max_chars(db)) if body.sealed is not None else None
     max_chars = _note_max_chars(db) if edited else None
     # Under its lock for the star too: the answer may hold an encrypted text, which must be of the revision beside it.
     n = _get_owned_note(db, current_user, note_id, to_change=True)
@@ -27440,13 +27451,15 @@ async def keep_note_beside(
     replaces it, and a change of the text drops it. Answers ``{"revision", "sha256"}``, the second of the encrypted
     text as it was stored. Refused as an encrypted new note is, and 409 ``note_changed``, ``note_already_encrypted`` or
     ``note_unreadable``: a text the server's own key does not open is handed out as it is stored, and encrypting that
-    would take the place of what another key may open. How long it may be is not what the setting says now: a note
-    written under a higher limit can be encrypted too."""
+    would take the place of what another key may open. How long it may be is what the setting says now, or what the
+    note itself has: one written under a higher limit can be encrypted too."""
     from app.core import note_encryption, note_takeover
     from app.core.security import is_note_sealed
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    sealed = _checked_sealed(db, body.sealed, _NOTE_BODY_MAX_CEILING)
+    # Whose note it is, and how long it is, before anything of the text is read; and that without the note's lock.
+    most = _most_note_characters(db, _get_owned_note(db, current_user, note_id), False)
+    sealed = await _checked_sealed_aside(body.sealed, most)
     n = _get_owned_note(db, current_user, note_id, to_change=True)
     if n.sealed_at is not None:
         raise _note_refused("note_already_encrypted", "Only you can read this note already.", revision=n.revision)
