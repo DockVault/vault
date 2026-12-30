@@ -78,7 +78,8 @@ def test_an_account_made_inactive_while_the_warning_is_open_signs_the_tab_out_wi
     note = page.locator("#login-error")
     expect(note).not_to_be_empty(timeout=5000)
     said = note.inner_text().strip()
-    assert said in ("Your account was turned off. Ask an administrator.", "User account is inactive"), said
+    assert said in ("Your account was turned off. Ask an administrator, or whoever runs this vault.",
+                    "User account is inactive"), said
     expect_reason(page, said)
     assert not [t for t in toasts if "Could not extend" in t], toasts
 

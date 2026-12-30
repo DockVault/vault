@@ -106,7 +106,7 @@ def test_a_tab_told_of_renewals_one_after_another_signs_out_when_the_last_is_sig
 
 @pytest.mark.parametrize("why, said", [
     ("'ran_out'", "Your session ended because nobody chose to stay signed in. Sign in again."),
-    ("'account_locked'", "Your account was locked. Ask an administrator."),
+    ("'account_locked'", "Your account was locked. Ask an administrator, or whoever runs this vault."),
     ("undefined", "Signed out in another tab."),               # somebody signed out, or a page of an earlier release
     ("''", "Signed out in another tab."),
     ("'constructor'", "Signed out in another tab."),
@@ -545,7 +545,8 @@ globalThis.AccountSaves = { has: (form) => form === 'password' && saving,
                             all: () => new Promise((done) => { answered = done; }) };
 const steps = [];
 const refused = (why) => { authToken = mine; _signOutRefused(mine, 401, 'Session has been terminated.', 0, why); };
-const CHANGED = 'Your password was changed. Sign in again.', LOCKED = 'Your account was locked. Ask an administrator.';
+const CHANGED = 'Your password was changed. Sign in again.';
+const LOCKED = 'Your account was locked. Ask an administrator, or whoever runs this vault.';
 refused(CHANGED); await settle(); steps.push(said.length);
 saving = false; answered(); await settle(); steps.push(said.length);
 saving = true; refused(LOCKED); await settle(); steps.push(said.length);
@@ -553,7 +554,8 @@ refused(CHANGED); await settle(); steps.push(said.length);
 timers.filter(([ms]) => ms === 3000).pop()[1](); await settle(); steps.push(said.length);
 out({ steps, said });
 """, REASONS, waits, REQUESTS, without_watch=True)
-    changed, locked = "Your password was changed. Sign in again.", "Your account was locked. Ask an administrator."
+    changed = "Your password was changed. Sign in again."
+    locked = "Your account was locked. Ask an administrator, or whoever runs this vault."
     assert out == {"steps": [0, 1, 2, 2, 3], "said": [changed, locked, changed]}
 
 

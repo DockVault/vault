@@ -5615,8 +5615,9 @@ const SIGNED_OUT_REASONS = {
     password_changed: 'Your password was changed. Sign in again.',
     sign_in_changed: 'The way you sign in was changed. Sign in again.',
     signed_out_everywhere: 'You were signed out on all your devices. Sign in again.',
-    account_off: 'Your account was turned off. Ask an administrator.',
-    account_locked: 'Your account was locked. Ask an administrator.',
+    // The sign-in page does not know what kind of vault this is, so the two name both who may help.
+    account_off: 'Your account was turned off. Ask an administrator, or whoever runs this vault.',
+    account_locked: 'Your account was locked. Ask an administrator, or whoever runs this vault.',
     // What a refused renewal says when a rule of the sign-in is no longer met (app/services/sign_in.py).
     administrator_password: 'Administrators sign in with their password. Sign in again.',
     passkey_alone: 'A passkey alone no longer signs you in. Sign in again with your password.',

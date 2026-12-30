@@ -257,9 +257,8 @@ def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None) -> str:
         return NO_MORE_VAULTS_HERE
     if not own_value:
         from app.core import deployment_profile
-        who = "whoever runs this vault" if deployment_profile.is_personal() else "an administrator"
         return (f"You have reached the maximum of {cap} vault(s) per account. "
-                f"Delete a vault or ask {who} to raise the limit.")
+                f"Delete a vault or ask {deployment_profile.whom_to_ask()} to raise the limit.")
     return f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
 
 

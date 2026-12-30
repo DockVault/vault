@@ -762,10 +762,12 @@ def _sign_in_lock_refusal(exc) -> HTTPException:
     an administrator's lock is reported after the password proved right, an automatic lock before
     the password is checked (a name that is no account is refused the same way, so it reveals
     nothing). Each says what to do; a lock that ends says when."""
+    from app.core import deployment_profile
+    who = deployment_profile.whom_to_ask()
     scope = getattr(exc, "scope", "administrator")
     if scope == "administrator":
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                             detail="Your account is locked. Contact your administrator to unlock it.")
+                             detail=f"Your account is locked. Ask {who} to unlock it.")
     if scope == "address":
         why = ("Too many failed sign-ins to this account from your network address, so sign-ins from "
                "it are paused.")
@@ -777,14 +779,14 @@ def _sign_in_lock_refusal(exc) -> HTTPException:
     locked_until = getattr(exc, "locked_until", None)
     if locked_until is None:
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                             detail=why + " An administrator can clear it.")
+                             detail=why + f" {who[0].upper()}{who[1:]} can clear it.")
     if locked_until.tzinfo is None:
         locked_until = locked_until.replace(tzinfo=timezone.utc)
     secs = _account_lock_retry_after(locked_until)
     # Minutes for the sentence only, rounded up from the wait above; not a second wait.
     mins = max(1, (secs + 59) // 60)
     tail = (f" Try again in about {mins} minute(s)." if scope == "timed"
-            else f" Try again in about {mins} minute(s), or ask an administrator to clear it.")
+            else f" Try again in about {mins} minute(s), or ask {who} to clear it.")
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=why + tail,
                          headers={"Retry-After": str(secs)})
 
@@ -5494,10 +5496,9 @@ def _no_code_can_be_sent() -> HTTPException:
     with who can help, instead of asking for a code that cannot come. (The web app asks for a code on an answer that
     says "verification", and shows this sentence, its answer to that too.)"""
     from app.core import deployment_profile
-    who = "whoever runs this vault" if deployment_profile.is_personal() else "an administrator"
     return HTTPException(status_code=400, detail=(
         "Changing your email requires verification with a code sent to the new address, and this vault cannot send "
-        f"email. Ask {who} to set up its mail server."))
+        f"email. Ask {deployment_profile.whom_to_ask()} to set up its mail server."))
 
 
 def _smtp_set_up(db: Session) -> bool:

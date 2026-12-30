@@ -403,8 +403,8 @@ SAID = {
     "password": "Your password was changed. Sign in again.",
     "sign_in": "The way you sign in was changed. Sign in again.",
     "everywhere": "You were signed out on all your devices. Sign in again.",
-    "off": "Your account was turned off. Ask an administrator.",
-    "locked": "Your account was locked. Ask an administrator.",
+    "off": "Your account was turned off. Ask an administrator, or whoever runs this vault.",
+    "locked": "Your account was locked. Ask an administrator, or whoever runs this vault.",
 }
 
 

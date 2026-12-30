@@ -17,6 +17,7 @@
 import ast
 import re
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -104,6 +105,19 @@ def deployment(world, monkeypatch):
     world.profile = profile
     world.lock = lambda tokens: monkeypatch.setattr(settings, "settings_locked_keys", tokens)
     return world
+
+
+@pytest.mark.parametrize("profile, who", [(P.PERSONAL, "whoever runs this vault"), (P.STANDARD, "an administrator")])
+def test_a_sign_in_refused_by_a_lock_names_who_can_help_here(deployment, profile, who):
+    deployment.profile(profile)
+
+    def said(scope, minutes=None):
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes) if minutes else None
+        return api._sign_in_lock_refusal(SimpleNamespace(scope=scope, locked_until=until)).detail
+    assert said("administrator") == f"Your account is locked. Ask {who} to unlock it."
+    for scope in ("address", "account"):
+        assert said(scope, 5).endswith(f", or ask {who} to clear it.")
+        assert said(scope).endswith(f". {who.capitalize()} can clear it.")
 
 
 # --------------------------------------------------------------------------- the start

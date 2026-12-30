@@ -269,7 +269,8 @@ def test_after_the_session_ends_the_page_is_new_and_holds_nothing_of_the_person(
         assert admin.patch(f"/users/{a['id']}", json={"is_active": False}).status_code == 200
         page.evaluate("() => { if (typeof refreshNotifUnread === 'function') refreshNotifUnread(); }")
         replaced = _ended(page, 20)
-        expect(page.locator("#login-error")).to_have_text("Your account was turned off. Ask an administrator.")
+        expect(page.locator("#login-error")).to_have_text(
+            "Your account was turned off. Ask an administrator, or whoever runs this vault.")
     elif how == "made_inactive":
         # A refusal that names the account (403): its own sentence is the reason. Made inactive in the database, so
         # the session itself stays valid (an administrator's deactivation also ends the account's sessions, and the

@@ -201,6 +201,11 @@ def is_personal(settings=None) -> bool:
     return current(settings) == PERSONAL
 
 
+def whom_to_ask() -> str:
+    """Whom a sentence names for help. The people of a personal deployment have no administrator that they know of."""
+    return "whoever runs this vault" if is_personal() else "an administrator"
+
+
 def pins(key: str, settings=None) -> bool:
     """Whether the profile in force pins the setting ``key`` (and so locks it)."""
     return key in PINNED and is_personal(settings)
