@@ -514,7 +514,8 @@ def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, m
     assert minted.status_code == 200, minted.text
     credential = minted.json()["temp_username"]
     expect("a person's temporary credential")
-    promoted = admin.patch(f"/users/{bea_id}", json={"role": "admin"})
+    # Whoever promotes them leaves what was added to the account: otherwise the credential goes with the promotion.
+    promoted = admin.patch(f"/users/{bea_id}", json={"role": "admin", "remove_added": False})
     assert promoted.status_code == 200, promoted.text
     expect("its holder made an administrator", add={rbm.CREDENTIALS})
     mark("state made through the routes and the host, each row as its state was made")
