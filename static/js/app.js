@@ -10750,9 +10750,14 @@ function fillCredentialChangeNotes() {
         if (u && u.email_confirm_wanted && !u.sign_in_details_refused) {
             // Only administrators read this list, and Confirm address is offered on every such row. Whether the
             // person can confirm it themselves is whether the vault sends email (GET /settings, read after the
-            // list is drawn: the notes are filled again then).
+            // list is drawn: the notes are filled again then). One they did confirm is still wanted from somebody
+            // else where they changed to it while another person may have known their password.
             const smtp = currentSettings && currentSettings.smtp_configured;
-            lines.push((u.email_waits
+            if (u.email_confirmed && !u.email_waits) {
+                lines.push('They changed their email address themselves while somebody else may have known their '
+                    + 'password, so your organisation\u2019s sign-in does not find this account by it. Ask them in '
+                    + 'person whether it is theirs; then you can confirm it with Confirm address.');
+            } else lines.push((u.email_waits
                 ? 'Email address not confirmed, so the vault sends this administrator no link for a new password there.'
                 : 'Email address not confirmed, so your organisation’s sign-in does not find this account by it.')
                 + (smtp === true ? ' They can confirm it under Your account with a code sent to it, or you can, with Confirm address.'

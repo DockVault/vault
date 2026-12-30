@@ -109,6 +109,25 @@ out(seen);
         assert "typed it themselves" not in said[0]
 
 
+def test_an_address_changed_while_somebody_else_knew_the_password_is_said_to_be_that():
+    """The person may have confirmed it with a code, which says no more. An administrator's that waits keeps its own
+    words. Mutation: it is called not confirmed, and the person is said to be able to confirm it: caught."""
+    got = _node(r"""
+Object.assign(carol, { email_confirm_wanted: true, email_confirmed: true });
+currentSettings = { smtp_configured: true };
+fillCredentialChangeNotes();
+const theirs = lines();
+carol.email_waits = {};
+fillCredentialChangeNotes();
+out({ theirs, waits: lines() });
+""")
+    assert got["theirs"] == [
+        "They changed their email address themselves while somebody else may have known their password, so your "
+        "organisation\u2019s sign-in does not find this account by it. Ask them in person whether it is theirs; "
+        "then you can confirm it with Confirm address."]
+    assert got["waits"][0].startswith("Email address not confirmed, so the vault sends this administrator no link")
+
+
 def test_the_notes_are_filled_again_once_the_page_knows_whether_the_vault_sends_email():
     """The list is drawn (and its notes filled) before GET /settings answers: the notes are filled again after."""
     got = _node(r"""

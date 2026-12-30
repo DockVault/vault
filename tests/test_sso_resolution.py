@@ -330,10 +330,35 @@ def test_an_address_changed_while_somebody_else_knew_the_password_links_no_accou
     assert sso._email_match(h.db, p, said, sso.policy_of(p)) is bob
 
 
-def test_the_administrators_are_told_of_a_first_sign_in_that_met_an_unconfirmed_address(monkeypatch):
+def test_an_administrator_can_confirm_an_address_the_account_changed_to_then(monkeypatch):
+    """No provider's sign-in finds the account by it, so the Users page offers the confirmation. The person's own page
+    offers a code only where one does something: once they have had a password of their own for long enough. Mutations:
+    only an address nobody confirmed is offered; the person is offered a code in any case: each caught."""
+    from app.core import password_origin
+    from app.services import sso_sign_in as sso
+    bob = _user("bob", email_unproven_at=datetime.utcnow(), email_unproven_before="bob@before.test")
+    links = _provider(name="links", label="Links", policy={"sso_link_by_email": True,
+                                                           "sso_allowed_domains": ["example.test"]})
+    h = Resolving(monkeypatch, [bob], [links])
+    monkeypatch.setattr(h.S, "_smtp_configured", lambda db: True)
+    since = [datetime.utcnow()]
+    monkeypatch.setattr(password_origin, "known_since", lambda user, now=None: since[0])
+    assert sso.confirmed_address_wanted(h.db, bob) and sso.confirmed_address_wanted_among(h.db, [bob]) == {bob.id}
+    h.current_user = bob
+    assert _call(h.S, "GET", "/users/me/identities")[1]["email"] is None
+    since[0] = None
+    assert _call(h.S, "GET", "/users/me/identities")[1]["email"]["address"] == bob.email
+    bob.email_unproven_at = None
+    assert not sso.confirmed_address_wanted(h.db, bob) and not sso.confirmed_address_wanted_among(h.db, [bob])
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_the_administrators_are_told_of_a_first_sign_in_that_met_an_unconfirmed_address(monkeypatch, confirmed):
     """The address on that account may be the person's own, or somebody typed a colleague's on theirs. Nobody is
-    given a second account either way, and nobody is left to find out alone: the administrators can correct it."""
-    root, bob = _user("root", role="admin"), _user("bob", email_confirmed_at=None)
+    given a second account either way, and nobody is left to find out alone: the administrators can correct it.
+    ``confirmed``: it is, by an account that changed to it while somebody else may have known its password."""
+    root = _user("root", role="admin")
+    bob = _user("bob", email_unproven_at=datetime.utcnow()) if confirmed else _user("bob", email_confirmed_at=None)
     p = _provider(policy=JIT)
     h = Resolving(monkeypatch, [root, bob], [p], account_policy={"email_requirement": "optional"})
     told = []
@@ -343,7 +368,7 @@ def test_the_administrators_are_told_of_a_first_sign_in_that_met_an_unconfirmed_
     assert location == "/#sso-error=link_from_your_account", location
     (admins,) = [t for t in told if t[0] == [str(root.id)]]
     assert admins[1] == "A first sign-in through Sign in with Contoso made no account" and admins[3] == "#users"
-    assert "written on bob's account, which never confirmed it" in admins[2] and admins[4] is True
+    assert "written on bob's account and not confirmed as theirs" in admins[2] and admins[4] is True
     assert "correct it on the Users page" in admins[2]
 
 
@@ -1726,8 +1751,8 @@ def test_a_test_sign_in_reports_the_restriction_and_what_the_vault_would_do(monk
     # An address the vault never confirmed for the account: the administrator reads why nothing would be linked.
     bob.email_confirmed_at = None
     summary = run(email="bob@example.test")
-    assert summary["restriction"] == "passes" and summary["would"].startswith("refuse: an account holds this address, but "
-                                                                             "the vault never confirmed"), summary
+    assert summary["restriction"] == "passes" and summary["would"].startswith(
+        "refuse: an account holds this address, but it is not confirmed as that account's"), summary
     __import__("app.core.email_confirmation", fromlist=["confirm"]).confirm(bob)
     # An account that set up its own second factor: the administrator reads where its owner links the provider.
     from app.core.models import SecondFactorEnrollment

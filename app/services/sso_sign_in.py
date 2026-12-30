@@ -731,10 +731,10 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
         # The verified address is written on an account already. No second account is made for it: the person
         # signs in to the account they have and links the provider there. (Made all the same, the new account
         # carried no address, or was refused for want of one the provider had in fact sent, and the provider's
-        # identity could no longer be linked to the real account.) Where that account never confirmed the address
-        # it may not be this person's at all: the administrators are told, who can correct it.
-        from app.core import email_confirmation
-        raise Refusal(LINK_FROM_YOUR_ACCOUNT, (ADDRESS_HAS_AN_ACCOUNT if email_confirmation.confirmed(holder)
+        # identity could no longer be linked to the real account.) Where the address is not confirmed as that
+        # account's it may not be this person's at all: the administrators are told, who can correct or confirm it.
+        from app.core import unproven_address
+        raise Refusal(LINK_FROM_YOUR_ACCOUNT, (ADDRESS_HAS_AN_ACCOUNT if unproven_address.confirmed_as_theirs(holder)
                                                else ADDRESS_ON_AN_UNCONFIRMED_ACCOUNT), about=holder)
     email = _admitted_address(db, answer, policy, account_policy)
     if email is None and account_policy.get("email_requirement") == "required":
@@ -873,7 +873,7 @@ def _email_match(db, row, answer: ProviderAnswer, policy: dict):
     colleague's address on their own account (a change of one's own address asks for the current password, not
     for a code, unless the administrator turned that on) and wait: the colleague's first sign-in through the
     provider would be linked to that account, and every later one would land there."""
-    from app.core import email_confirmation, privileged_accounts
+    from app.core import privileged_accounts, unproven_address
     from app.core.email_identity import find_user_by_email
     from app.core.models import ExternalIdentity
     api = _api()
@@ -901,8 +901,7 @@ def _email_match(db, row, answer: ProviderAnswer, policy: dict):
         # The reason says that, in words that fit anyone the vault does not link: the restriction's own sentence
         # told an administrator in the admitted tenant that the vault was not open to their tenant.
         raise Refusal(LINK_FROM_YOUR_ACCOUNT, f"{PRIVILEGED_ACCOUNT}:{kind}", about=user)
-    from app.core import unproven_address
-    if not email_confirmation.confirmed(user) or unproven_address.stands(user):
+    if not unproven_address.confirmed_as_theirs(user):
         raise Refusal(NO_ACCOUNT, ADDRESS_NOT_CONFIRMED)
     from app.services import sso_freshness
     if sso_freshness.held_to_a_provider(db, user) is not None:
@@ -930,7 +929,7 @@ def _email_match(db, row, answer: ProviderAnswer, policy: dict):
 # The audit's word for a link by email refused because the account reaches other people's vaults by its standing.
 PRIVILEGED_ACCOUNT = "privileged_account"
 
-# The audit's word for a link by email refused because the vault never confirmed the account's address.
+# The audit's word for a link by email refused because the address is not confirmed as the account's.
 ADDRESS_NOT_CONFIRMED = "address_not_confirmed"
 # The audit's word for a link by email refused because the account holds a second factor of its own (the reason
 # shown is LINK_FROM_PROFILE: it is linked from its own profile only).
@@ -1254,8 +1253,8 @@ def _would_link_by_email(db, row, answer: ProviderAnswer, policy: dict) -> Optio
     except Refusal as refused:
         if refused.detail == ADDRESS_NOT_CONFIRMED:
             return {"restriction": "passes", "would": (
-                "refuse: an account holds this address, but the vault never confirmed it is that account's (an "
-                "administrator or an invitation sets an address, or its owner confirms it with an emailed code)")}
+                "refuse: an account holds this address, but it is not confirmed as that account's (an administrator "
+                "confirms or sets it, an invitation does, or its owner confirms it with an emailed code)")}
         if refused.detail == HOLDS_A_FACTOR:
             return {"restriction": "passes", "would": (
                 "refuse: the account that owns this address set up its own second factor; its owner links this "
@@ -1663,12 +1662,12 @@ def reauth_allowed(db, user, action: Optional[str] = None) -> bool:
 
 def confirmed_address_wanted(db, user) -> bool:
     """Whether confirming ``user``'s address would let a provider's sign-in find the account: it has an address
-    the vault has not confirmed, some provider that is on links by email and the account is not linked to it yet,
-    and the account is one a link by email may reach at all (not privileged, no second factor of its own). The
-    pages offer the confirmation only then."""
-    from app.core import email_confirmation, privileged_accounts
+    the vault does not take for theirs (unproven_address.confirmed_as_theirs), some provider that is on links by
+    email and the account is not linked to it yet, and the account is one a link by email may reach at all (not
+    privileged, no second factor of its own). The pages offer the confirmation only then."""
+    from app.core import privileged_accounts, unproven_address
     from app.core.models import ExternalIdentity, SsoProvider
-    if not (getattr(user, "email", None) or "").strip() or email_confirmation.confirmed(user):
+    if not (getattr(user, "email", None) or "").strip() or unproven_address.confirmed_as_theirs(user):
         return False
     if not _has_identities(db):
         return False
@@ -1703,10 +1702,10 @@ def confirmed_address_wanted_among(db, users) -> set:
     read of the providers, one of the identities and two of the factors, whatever the length of the list. An
     account with the auditor right is not told apart here (it holds a factor wherever the right is in use); the
     server refuses a confirmation for it."""
-    from app.core import email_confirmation
+    from app.core import unproven_address
     from app.core.models import ExternalIdentity, SsoProvider
-    open_ = [u for u in users if (getattr(u, "email", None) or "").strip() and not email_confirmation.confirmed(u)
-             and not holds_admin_role(u)]
+    open_ = [u for u in users if (getattr(u, "email", None) or "").strip()
+             and not unproven_address.confirmed_as_theirs(u) and not holds_admin_role(u)]
     if not open_ or not _has_identities(db):
         return set()
     linking = {p.id for p in db.query(SsoProvider).filter(SsoProvider.state == "enabled").all()

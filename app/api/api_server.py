@@ -8762,7 +8762,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
                 "This account is an administrator's, or holds the auditor right, by now: it is never linked to a "
                 "provider by its email address, and nothing was confirmed."))
         email_confirmation.confirm(target)
-        if unproven_address.waits(target):
+        if unproven_address.waits(target) or unproven_address.stands(target):
             unproven_address.shown_to_be_theirs(target)     # an administrator's word: links go there again
         target.updated_at = datetime.now(timezone.utc)
         # The record names the address that was vouched for, and who vouched (the one who asked; an approval
@@ -18963,14 +18963,14 @@ async def update_user(
     # one's own, which the code sent to the address is for. The request names the address the administrator read:
     # an account that holds another one by now is not confirmed (its owner may have changed it meanwhile, with
     # the password alone, to an address that is somebody else's). Nothing is done for an address that is
-    # confirmed already.
+    # confirmed already, unless the account changed to it while somebody else may have known its password.
     if user_update.confirm_email is not None:
         refusal = _confirmation_refusal(db, user, is_self=is_self, is_admin=is_admin, named=user_update.confirm_email,
                                         becomes_administrator=is_admin_role(user_update.role))
         if refusal is not None:
             raise refusal
         from app.core import unproven_address
-        if not email_confirmation.confirmed(user) or unproven_address.waits(user):
+        if not unproven_address.confirmed_as_theirs(user) or unproven_address.waits(user):
             outcome = _credential_change(
                 db, current_user, user, "email",
                 summary=_request_summary("email", new_email=user.email, confirm=True),

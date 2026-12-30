@@ -30,7 +30,9 @@ the person was asked on the page, links wait there as well. They are told at the
 
 **An account that is no administrator's** gets its links at the address it holds, with one exception: an address it
 changed to while somebody else may have known its password (app/core/password_origin.py, known_since) gets none until
-that time is over: ``users.email_unproven_at``.
+that time is over: ``users.email_unproven_at``. While that is noted, a first sign-in through a provider does not find
+the account by the address either (:func:`confirmed_as_theirs`). It goes when the person types a code once they have had
+a password of their own for long enough, when an administrator confirms the address, or sets another one.
 
 Written by the routes of an account's own change (:func:`change_by_the_account`) and by those that give one
 (:func:`give`). Any change of the address clears the rest first (email_confirmation.address_changed, a listener on the
@@ -93,6 +95,15 @@ def chosen_by_the_account(user) -> bool:
 def stands(user) -> bool:
     """Whether it did so while somebody else may have known its password."""
     return getattr(user, "email_unproven_at", None) is not None
+
+
+def confirmed_as_theirs(user) -> bool:
+    """Whether the vault takes the address for the person's, so that a first sign-in through a provider finds the
+    account by it: it was confirmed (app/core/email_confirmation.py), and the account did not change to it while
+    somebody else may have known its password. A code typed from the new mailbox then says no more of whose it is than
+    the change did."""
+    from app.core.email_confirmation import confirmed
+    return confirmed(user) and not stands(user)
 
 
 def cleared_by_a_change(user) -> None:
@@ -173,8 +184,16 @@ def can_be_proven_now(user) -> bool:
     return bool(_address(user)) and (waits(user) or (stands(user) and password_origin.known_since(user) is None))
 
 
+def a_code_does_something(user) -> bool:
+    """Whether a code typed from the mailbox would change anything now: it confirms the address, or shows that it is
+    the person's."""
+    from app.core.email_confirmation import confirmed
+    return not confirmed(user) or can_be_proven_now(user)
+
+
 def shown_to_be_theirs(user) -> None:
-    """Links are mailed to the address of ``user`` again. Who gave it stays noted, for the next promotion."""
+    """Links are mailed to the address of ``user`` again, and a provider's sign-in may find the account by it. Who gave
+    it stays noted, for the next promotion."""
     user.email_unproven_at = user.email_waits_from = user.email_waits_told_at = None
 
 

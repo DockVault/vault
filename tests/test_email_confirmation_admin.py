@@ -69,6 +69,30 @@ def test_an_administrator_confirms_the_address_an_account_holds(db, world, monke
     assert dan.email == "dan@example.com" and email_confirmation.confirmed(dan) is False and len(told) == 1
 
 
+@pytest.mark.parametrize("by_code", [True, False])
+def test_an_administrators_word_is_taken_for_an_address_the_account_changed_to_then(db, world, by_code):
+    """A provider's first sign-in finds no account by such an address, whether or not a code typed from the new mailbox
+    confirmed it. An administrator who knows it is the person's says so, as they do where they set one. Mutations: the
+    confirmation is not made where the address is confirmed already, or leaves the note: each caught."""
+    from app.core import password_origin, unproven_address
+    ada, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob")
+    password_origin.set_by_other(bob, ada.id)
+    password_origin.set_by_self(bob)
+    unproven_address.change_by_the_account(bob, "bob@new.example", by_code=by_code)
+    if by_code:
+        email_confirmation.confirm(bob)
+    db.commit()
+    assert unproven_address.stands(bob) and not unproven_address.confirmed_as_theirs(bob)
+    _patch(db, ada, bob, confirm_email="bob@new.example")
+    db.refresh(bob)
+    assert unproven_address.confirmed_as_theirs(bob) and not unproven_address.no_link_by_mail(bob)
+    assert unproven_address.chosen_by_the_account(bob), "a promotion still asks whose it is"
+    (row,) = _audited(db, "email_confirmed")
+    assert (row["method"], row["email"]) == ("administrator", "bob@new.example")
+    _patch(db, ada, bob, confirm_email="bob@new.example")
+    assert db.query(CredentialChange).count() == 1, "nothing is left to confirm"
+
+
 def test_what_an_administrator_read_is_what_is_confirmed_or_nothing_is(db, world):
     """An administrator's page shows mallory's address as it was when the list was read. Mallory then changes her
     own address, with her password alone, to one that is somebody else's, and asks to be confirmed. The request

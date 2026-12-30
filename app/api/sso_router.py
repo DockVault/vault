@@ -1650,8 +1650,8 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
         api._notify_users([str(user.id)], "account_changed", title=f"A sign-in through {spoken} with your address was kept out",
                           body=body, target=account_targets.SIGN_IN, dedup_prefix=key, once=True)
         if detail == sso.ADDRESS_ON_AN_UNCONFIRMED_ACCOUNT:
-            # A first sign-in that made no account: its verified address is written on an account that never
-            # confirmed it. Either that account is this person's, and they link the provider there; or the
+            # A first sign-in that made no account: its verified address is written on an account, and not confirmed
+            # as that account's. Either that account is this person's, and they link the provider there; or the
             # address on it is wrong, and until an administrator corrects it this person gets no account.
             from app.core import setting_changes
             from app.core.models import RoleEnum
@@ -1660,7 +1660,7 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
                 api._notify_users(admins, setting_changes.SIGN_IN_NOTICE_TYPE,
                                   title=f"A first sign-in through {label} made no account",
                                   body=(f"Someone signed in through {label} for the first time with an email address "
-                                        f"that is written on {user.username}'s account, which never confirmed it. No "
+                                        f"that is written on {user.username}'s account and not confirmed as theirs. No "
                                         f"second account was made. If the person is {user.username}, they sign in to "
                                         f"that account and link {label} under Your account. If not, the address on "
                                         f"{user.username}'s account is wrong: correct it on the Users page, and the "
@@ -1887,6 +1887,7 @@ async def list_my_identities(
     offered.sort(key=lambda p: (p.sort_order or 0, (p.label or p.name or "").lower(), str(p.id)))
     may_confirm = sso.reauth_allowed(db, current_user)        # a provider confirms only an account with no password
     came = _came_through(db, request)
+    from app.core import unproven_address
 
     def shown(identity):
         row = providers.get(str(identity.provider_id))
@@ -1951,7 +1952,8 @@ async def list_my_identities(
                        # Whether the account can set a second factor up under Your account: an authenticator
                        # asks for the password again, and one with none it can type is left the passkey.
                        "factor_here": _a_factor_can_be_set_up_here(current_user)}
-                      if sso.confirmed_address_wanted(db, current_user) else None),
+                      if sso.confirmed_address_wanted(db, current_user) and unproven_address.a_code_does_something(
+                          current_user) else None),
             # Where an unlink lets the account hold a password again: whether "Forgot your password?" on the
             # sign-in page sends this account a reset link, so the page names it only then (else an administrator's
             # reset link), as the owner's notice of the unlink does.
