@@ -151,19 +151,19 @@ def test_0_41_0_and_0_40_0_refuse_the_rows_and_0_42_0_starts(vault, value, keys)
 
 
 def test_every_place_names_the_release_that_brings_the_setting():
-    """The rows, dockvault.py's warning before an older image is started on a vault without addresses, the guide, the
-    data inventory and the notes. Mutation: dockvault.py naming 0.41.0, or the notes of 0.41.0 telling of it: caught."""
+    """dockvault.py's warning before an older image is started on a vault without addresses, the guide, the data
+    inventory and the notes name the first published release of the line. Mutation: dockvault.py naming 0.41.0, or the notes of 0.41.0 telling of it: caught."""
     import dockvault
-    assert dockvault.NO_ADDRESSES_SINCE == rc.INTO
-    assert f"No release before {rc.INTO} starts while the setting is on" in _text("docs/guides/hardening.md")
+    assert dockvault.NO_ADDRESSES_SINCE == rc.PUBLISHED_AS
+    assert f"No release before {rc.PUBLISHED_AS} starts while the setting is on" in _text("docs/guides/hardening.md")
     named = re.findall(r"\*\*new in ([0-9.]+[0-9])[^*]*\*\*[^.]*?KEEP_NO_ADDRESSES|KEEP_NO_ADDRESSES=true`"
                        r" \(\*\*new in ([0-9.]+[0-9])", _text("docs/data-inventory.md"), re.IGNORECASE)
-    assert len(named) >= 3 and {a or b for a, b in named} == {rc.INTO}
+    assert len(named) >= 3 and {a or b for a, b in named} == {rc.PUBLISHED_AS}
     for notes in (ROOT / "docs" / "release-notes").glob("*.md"):
         version = tuple(int(part) for part in notes.stem.split("."))
         if version < (0, 42, 0):
             assert "KEEP_NO_ADDRESSES" not in notes.read_text(encoding="utf-8"), notes.name
-    assert "KEEP_NO_ADDRESSES" in _text(f"docs/release-notes/{rc.INTO}.md")
+    assert "KEEP_NO_ADDRESSES" in _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md")
 
 
 # ------------------------------------------------------------------------------ each text says what the code does
@@ -196,8 +196,8 @@ def test_the_texts_are_what_the_release_before_does():
     assert dockvault.FIRST_NEWER_DATA_CHECK == "0.33.1"
     for cid in rc.BLOCKS_ROLLBACK:
         assert "0.41.0 refuses to start, as does every older release back to 0.33.1" in rc.SUMMARY[cid], cid
-    notes = _text(f"docs/release-notes/{rc.INTO}.md")
-    assert "Take the line out and start 0.42.0 once before you go back" in notes
+    notes = _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md")
+    assert f"Take the line out and start {rc.PUBLISHED_AS} once before you go back" in notes
     assert "nor does any older release back to 0.33.1" in notes
 
 
@@ -216,7 +216,7 @@ def test_the_way_back_says_which_counts_begin_again():
 def test_the_way_back_says_what_the_release_before_does_not_read():
     """0.41.0's compose files ask for two processor cores and know no line for them, nor the media server; the notes say
     the same. Mutation: either sentence left out: caught."""
-    text, notes = rc.SUMMARY["going-back-to-0-41-0"], _text(f"docs/release-notes/{rc.INTO}.md")
+    text, notes = rc.SUMMARY["going-back-to-0-41-0"], _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md")
     old, new = _before("deploy/docker-compose.secure.yml"), _text("deploy/docker-compose.secure.yml")
     assert "cpus: 2.0" in old and "VAULT_CPUS" not in old and "${VAULT_CPUS:-" in new
     assert "write cpus: 1.0 for the vault in the compose file of 0.41.0 before you start it" in text
@@ -231,7 +231,7 @@ def test_the_way_back_says_which_vaults_do_not_open_in_the_page_of_the_release_b
     release's sends it in a body and gets a receipt. Mutation: the sentence left out of the condition or the notes."""
     says = ("Greek, Cyrillic or other letters that Western European languages do not use does not open in the page of "
             "0.41.0")
-    notes = _text(f"docs/release-notes/{rc.INTO}.md")
+    notes = _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md")
     assert "headers['X-Vault-Password'] = state.vaultPassword" in _before("static/js/app.js")
     assert "headers['X-Vault-Password'] = " not in _text("static/js/app.js")
     assert "**A vault's password may have letters of any alphabet.**" in notes
@@ -249,7 +249,7 @@ def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(m
     new = {suite["name"] for suite in here["suites"]} - known
     assert new == set(crypto_policy.new_suites(rc.INTO)) and set(crypto_policy.call_suites()) & new
     assert 'return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"' in _before("app/core/crypto_policy.py")
-    back = _text(f"docs/release-notes/{rc.INTO}.md").split("### Going back", 1)[1]
+    back = _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md").split("### Going back", 1)[1]
     for text in (rc.SUMMARY["going-back-to-0-41-0"], back):
         assert new <= set(re.findall(r"dv-[a-z0-9-]+", text))
     # Nothing in the data stops it: what is left is the list.
@@ -277,8 +277,8 @@ def test_what_to_look_at_before_the_update_is_what_the_release_does():
     """The suites a call needs, each by name, and the lines of .env that hold a container's limits; the README and the
     notes send the reader the same way. Mutation: a suite more or less, or a line renamed: caught."""
     from app.core import crypto_policy
-    notes, readme = _text(f"docs/release-notes/{rc.INTO}.md"), _text("README.md")
-    section = readme.split(f"### Upgrading to {rc.INTO}", 1)[1].split("### Upgrading to", 1)[0]
+    notes, readme = _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md"), _text("README.md")
+    section = readme.split(f"### Upgrading to {rc.PUBLISHED_AS}", 1)[1].split("### Upgrading to", 1)[0]
     before = notes.split("### Before you upgrade", 1)[1].split("###", 1)[0]
     for text in (rc.SUMMARY["calls-under-a-list-of-suites"], before):
         assert set(re.findall(r"dv-[a-z0-9-]+", text)) == set(crypto_policy.call_suites())
@@ -353,3 +353,55 @@ def test_the_check_finds_an_edge_that_differs_from_the_one_kept_here(change, fou
     data = copy.deepcopy(rc.with_the_release(_matrix()))
     change(data["edges"][-1])
     assert any(found in problem for problem in rc.edge_problems(data))
+
+
+# --------------------------------------------------------------------------- the line's first published release
+
+def test_the_edge_into_the_first_published_release_carries_the_conditions_naming_it():
+    """0.42.1 is 0.42.0's changes, published: from 0.41.0 it asks what the edge into 0.42.0 asks, the checkout moved to
+    v0.42.1; from 0.42.0 nothing. Mutation: a condition left naming v0.42.0, dropped, or given to the edge from 0.42.0;
+    the edge from 0.42.0 gone or asking a backup: caught."""
+    matrix = _matrix()
+    assert rc.published_edge_problems(matrix) == []
+    (below,) = [e for e in matrix["edges"] if e["to"] == rc.PUBLISHED_AS and e["from"] != rc.INTO]
+    checkout = next(c for c in below["conditions"] if c["id"] == "limits-move-into-env")["summary"]
+    assert "git checkout v0.42.1" in checkout and "v0.42.0" not in checkout
+    assert all(rc.INTO not in c["summary"] for c in below["conditions"])
+    for change in (lambda m, e: e["conditions"][-1].update(summary=rc.SUMMARY["limits-move-into-env"]),
+                   lambda m, e: e["conditions"].pop(),
+                   lambda m, e: e.update(requires_backup=True),
+                   lambda m, e: e.update({"from": "0.40.0"}),
+                   lambda m, e: m["edges"].remove(next(x for x in m["edges"] if x["to"] == rc.PUBLISHED_AS
+                                                       and x["from"] == rc.INTO)),
+                   lambda m, e: next(x for x in m["edges"] if x["to"] == rc.PUBLISHED_AS
+                                     and x["from"] == rc.INTO).update(conditions=list(rc.KEPT)),
+                   lambda m, e: m["edges"].remove(e)):
+        data = copy.deepcopy(matrix)
+        (edge,) = [e for e in data["edges"] if e["to"] == rc.PUBLISHED_AS and e["from"] != rc.INTO]
+        change(data, edge)
+        assert rc.published_edge_problems(data), change
+
+
+def test_the_unpublished_release_is_declared_so_and_the_published_one_takes_its_place():
+    """What a reader is told of 0.42.0, and that 0.42.1 is what it was: the same least memory, supported in its place.
+    Mutation: 0.42.0 left without "Not published.", or not end-of-life: caught."""
+    matrix = _matrix()
+    unpublished, published = matrix["versions"][rc.INTO], matrix["versions"][rc.PUBLISHED_AS]
+    assert unpublished["notes"].startswith("Not published.") and unpublished["support"]["eol"] is True
+    assert unpublished["notes"].endswith(f"use {rc.PUBLISHED_AS}.")
+    assert published["released"] >= unpublished["released"]
+    assert published["least_memory_mib"] == unpublished["least_memory_mib"]
+    assert matrix["lines"]["0.41"]["security_fixes_until"] == published["released"]
+    assert not (ROOT / "docs" / "release-notes" / f"{rc.INTO}.md").exists(), "no release was made from them"
+
+
+def test_the_tool_takes_a_vault_from_the_release_before_straight_to_the_published_one():
+    """Never through 0.42.0, which has no image. Mutation: the edge from 0.41.0 into 0.42.1 taken out: caught."""
+    import dockvault
+    data = _matrix()
+    up = dockvault.plan_upgrade_path(data, rc.SOURCE_FLOOR, rc.PUBLISHED_AS)
+    assert up["known"] and not up["irreversible"] and up["blocked"] is None and dockvault.backup_reason(up) is None
+    assert [(e["from"], e["to"]) for e in up["steps"]] == [(rc.SOURCE_FLOOR, rc.PUBLISHED_AS)]
+    assert dockvault.downgrade_refusal(data, rc.PUBLISHED_AS, rc.SOURCE_FLOOR) == (False, None)
+    down = dockvault.plan_downgrade_path(data, rc.PUBLISHED_AS, rc.SOURCE_FLOOR)
+    assert down["known"] and [c["id"] for c in down["conditions"]] == ["going-back-to-0-41-0"]

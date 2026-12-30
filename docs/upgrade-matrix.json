@@ -5271,7 +5271,19 @@
   },
   "0.42.0": {
    "released": "2026-12-30",
-   "notes": "Files move in and out of zero-knowledge vaults, and one file of such a vault can be shared; whoever works in the vault is no longer asked whether to stay signed in; a company's sign-in can work by itself (off until turned on), and a vault can offer a passkey in place of the password; calls are encrypted from browser to browser, group calls too, and a media server of your own carries more than six people (off as shipped); a vault can keep no IP addresses at all (KEEP_NO_ADDRESSES, off as shipped); the limits of the containers are lines in .env, and the web server, the SFTP server and the cache no longer swap; and large folders open faster. It publishes no advisory. Until 1.0, only the newest release is supported: 0.41.x is supported until 2026-12-30, the day this release ships (.github/SECURITY.md). Upgrade from 0.41.0 (an older release goes through it), with the checkout moved to v0.42.0 first. Schema, changed at the first start: no new table; new columns on account_invitations, active_sessions, admin_grants, chat_calls, chat_group_calls, chat_group_call_participants, compliance_cases, notes, password_reset_tokens, room_invitations, users and webauthn_credentials, each nullable or with a default; and a new index on share_claims (user_id). Going back to 0.41.0 needs first that KEEP_NO_ADDRESSES is off, and once the vault has taken addresses out of its activity log, only a backup from before that goes back. The release page on GitHub has the full notes.",
+   "notes": "Not published. This release was tagged on 2026-12-30, but its release run stopped at the scan of the image: the vulnerability database of that morning has two new High findings with no fixed package, in BusyBox's web server, which the image does not have, and in OpenSSL's check of a certificate chain; the vault's own code was not at fault. No image and no GitHub release exist for it. 0.42.1 is this release with reviewed statements for those findings: use 0.42.1.",
+   "support": {
+    "eol": true,
+    "secure": true
+   },
+   "least_memory_mib": {
+    "without_sftp": 284,
+    "with_sftp": 398
+   }
+  },
+  "0.42.1": {
+   "released": "2026-12-30",
+   "notes": "The first published release of the 0.42 line: files move in and out of zero-knowledge vaults, and one file of such a vault can be shared; whoever works in the vault is no longer asked whether to stay signed in; a company's sign-in can work by itself (off until turned on), and a vault can offer a passkey in place of the password; calls are encrypted from browser to browser, group calls too, and a media server of your own carries more than six people (off as shipped); a vault can keep no IP addresses at all (KEEP_NO_ADDRESSES, off as shipped); the limits of the containers are lines in .env, and the web server, the SFTP server and the cache no longer swap; and large folders open faster. 0.42.0 held the same changes and was tagged the same day, but it was not published: its release run stopped at the scan of the image, because the vulnerability database of that morning has two new High findings with no fixed package, CVE-2026-157324 in BusyBox's web server and CVE-2026-120664 in OpenSSL's check of a certificate chain. 0.42.1 adds reviewed VEX statements for them: the image has no BusyBox web server, and nothing the vault runs lets that check go on after an error. It publishes no advisory. Until 1.0, only the newest release is supported: 0.41.x is supported until 2026-12-30, the day this release ships (.github/SECURITY.md). Upgrade from 0.41.0 (an older release goes through it), with the checkout moved to v0.42.1 first. Schema, changed at the first start: no new table; new columns on account_invitations, active_sessions, admin_grants, chat_calls, chat_group_calls, chat_group_call_participants, compliance_cases, notes, password_reset_tokens, room_invitations, users and webauthn_credentials, each nullable or with a default; and a new index on share_claims (user_id). Going back to 0.41.0 needs first that KEEP_NO_ADDRESSES is off, and once the vault has taken addresses out of its activity log, only a backup from before that goes back. The release page on GitHub has the full notes.",
    "support": {
     "eol": false,
     "secure": true
@@ -6344,6 +6356,50 @@
     {
      "id": "limits-move-into-env",
      "summary": "Run git fetch --tags && git checkout v0.42.0 first, then python dockvault.py update. From 0.42.0 the limits of the containers are lines in .env (VAULT_MEMORY=512m, VAULT_CPUS=1.0). A limit changed in a shipped compose file moves there: take the change out before the checkout moves (git checkout -- deploy does it when nothing else there is yours). The web server, the SFTP server and the cache run without swap, so one does not start where a compose file of your own raises its mem_limit alone: the update looks for that first, names the file and the line, and stops nothing."
+    }
+   ]
+  },
+  {
+   "from": "0.42.0",
+   "to": "0.42.1",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false
+  },
+  {
+   "from": "0.41.0",
+   "to": "0.42.1",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false,
+   "conditions": [
+    {
+     "id": "older-releases-refuse-no-addresses",
+     "summary": "From 0.42.1 KEEP_NO_ADDRESSES=true in .env makes a vault that writes down no client address (off as shipped, so nothing changes until somebody writes the line). While it is on, the table data_requirements records it: 0.41.0 refuses to start, as does every older release back to 0.33.1, since it would write addresses down again. To go back, take the line out and start 0.42.1 once. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'keeps-no-addresses'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "older-releases-refuse-removed-addresses",
+     "summary": "A vault that kept addresses before KEEP_NO_ADDRESSES was turned on has those of its activity log taken out, as a rule within a day, and the log's chain of seals says so for good. The table data_requirements records it: 0.41.0 refuses to start, as does every older release back to 0.33.1, because it does not know a removal .env asks for: its check of the audit log would fail, and it would seal nothing more. Turning the setting off again does not undo it: the way back is a backup made before the setting was turned on. ALLOW_START_ON_NEWER_DATA=true starts 0.41.0 all the same, with that check failing. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'addresses-taken-out-of-the-audit-log'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "going-back-to-0-41-0",
+     "summary": "Going back, while KEEP_NO_ADDRESSES was not turned on: run python dockvault.py update --tag v0.41.0. The counts of second-factor answers, and of the SSH keys offered over SFTP, begin again there: 0.41.0 keeps them under other names. A passkey made from the offer after a sign-in is asked for after the password there, so its owner needs that device to sign in. A vault whose password has Greek, Cyrillic or other letters that Western European languages do not use does not open in the page of 0.41.0: have its owner give it another password before you go back. 0.41.0 asks everybody whether to stay signed in, and signs nobody in automatically. It reads neither VAULT_CPUS nor the lines about memory: its own limits hold again. On a server with one processor core, write cpus: 1.0 for the vault in the compose file of 0.41.0 before you start it: Docker refuses the two it asks for otherwise. With a media server for group calls, take CALL_MEDIA=on out of .env and run python dockvault.py start once before going back: 0.41.0 does not know it and would leave it running. Where CRYPTO_ALLOWED_SUITES in .env is a list, take the names 0.42.1 brought out of it before going back (dv-call-half-mlkem1024-p384-v1, dv-call-secret-sha384-gcm-v1, dv-call-frame-sframe-gcm-v1, dv-call-check-sha384-v1, dv-mac-vault-receipt-v1): 0.41.0 does not start on a name it does not know."
+    },
+    {
+     "id": "who-works-stays-signed-in",
+     "summary": "From 0.42.1 a page somebody works in extends its sign-in by itself, up to 'Stay signed in for at most' (24 hours by default), and the question whether to stay signed in comes only when nobody has used the page. After the last use the sign-in ends between half of Session Timeout and the whole of it. If Session Timeout is short so that people sign in often, lower 'Stay signed in for at most' as well: nothing extends that one."
+    },
+    {
+     "id": "calls-under-a-list-of-suites",
+     "summary": "From 0.42.1 every call is encrypted between the browsers. Where CRYPTO_ALLOWED_SUITES in .env is a list, calls are off until it also names dv-key-mlkem1024-p384-cg, dv-call-half-mlkem1024-p384-v1, dv-call-secret-sha384-gcm-v1, dv-call-frame-sframe-gcm-v1 and dv-call-check-sha384-v1; the page and the vault's log say so. Without the line, or with default, there is nothing to do. A page open during the upgrade cannot call until it is reloaded."
+    },
+    {
+     "id": "limits-move-into-env",
+     "summary": "Run git fetch --tags && git checkout v0.42.1 first, then python dockvault.py update. From 0.42.1 the limits of the containers are lines in .env (VAULT_MEMORY=512m, VAULT_CPUS=1.0). A limit changed in a shipped compose file moves there: take the change out before the checkout moves (git checkout -- deploy does it when nothing else there is yours). The web server, the SFTP server and the cache run without swap, so one does not start where a compose file of your own raises its mem_limit alone: the update looks for that first, names the file and the line, and stops nothing."
     }
    ]
   }
