@@ -39,6 +39,10 @@ READ_LIMIT = (240, 60, "calendar_read")
 SAVE_LIMIT = (60, 60, "calendar_save")
 BRING_IN_LIMIT = (30, 60, "calendar_bring_in")
 ANSWER_LIMIT = (30, 60, "calendar_answer")
+# What is written over something that stood there, in an hour, whoever writes and whatever the event is.
+AGAIN_LIMIT = (300, 3600, "calendar_again")
+AGAIN = ("You have changed your events and answers very often in the last hour. Nothing was saved now. Try again in a "
+         "few minutes.")
 OWN_LIMIT = (60, 60, "calendar_own")
 KEYS_LIMIT = (120, 3600, "calendar_public_keys")
 VAULT_KEYS_LIMIT = (120, 3600, "calendar_keys")
@@ -276,15 +280,18 @@ def _scope(db) -> str:
     return _directory_search_scope(db)
 
 
-def _run(db, user, limits, work):
+def _run(db, user, limits, work, *, again=False):
     """``work()`` for ``user``, counted against ``limits`` (None: it was) and run again after a deadlock that ended it;
-    its refusal as the answer, with ``reason`` for the page."""
+    its refusal as the answer, with ``reason`` for the page. ``again``: it writes over what stands there, which has a
+    limit for the hour too. Cancelling and deleting have none, so an event can always be called off."""
     from app.api.api_server import RefusedWithMore, _busy_try_again
     from app.core import deadlock_retry
     try:
         cal.require(user)
         if limits is not None:
             _charge(user, limits)
+        if again:
+            _charge(user, AGAIN_LIMIT, AGAIN)
         return deadlock_retry.run(db, work)
     except cal.CalendarError as exc:
         db.rollback()
@@ -293,7 +300,7 @@ def _run(db, user, limits, work):
         raise _busy_try_again() from None
 
 
-def _charge(user, limits) -> None:
+def _charge(user, limits, refusal="Too many requests; please slow down.") -> None:
     from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
     limit, window, prefix = limits
     try:
@@ -302,7 +309,7 @@ def _charge(user, limits) -> None:
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail=UNAVAILABLE)
     if not allowed:
-        raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
+        raise HTTPException(status_code=429, detail=refusal,
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
 
 
@@ -481,7 +488,7 @@ def change_event(event_id: uuid.UUID, body: ChangedEvent, current_user: User = D
     when another change came first; a page that got no answer reads the event before it saves again."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.change(
         db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), body.save(), scope=_scope(db),
-        drops=body.drops)), current_user)
+        drops=body.drops), again=True), current_user)
 
 
 @router.post("/calendar/events/{event_id}/people")
@@ -490,7 +497,7 @@ def add_event_people(event_id: uuid.UUID, body: MorePeople, current_user: User =
     """More people for the event as it stands, or its key for people in it who had none that opens it."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.add_people(
         db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), _shown(body.copies), _wraps(body.people),
-        body.sender_key_sha384, body.list.listed(), scope=_scope(db))), current_user)
+        body.sender_key_sha384, body.list.listed(), scope=_scope(db)), again=True), current_user)
 
 
 @router.post("/calendar/events/{event_id}/cancel")
@@ -543,7 +550,7 @@ def answer_event(event_id: uuid.UUID, body: Answer, current_user: User = Depends
                                   _pair(body.note.own_key), _shown(body.note.copies))
     return _told(_run(db, current_user, ANSWER_LIMIT, lambda: cal.answer(
         db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), body.answer, time_at=_moment(body.time),
-        note=note, suggests=body.suggests)), current_user)
+        note=note, suggests=body.suggests), again=True), current_user)
 
 
 def _pair(key: Key) -> Tuple[str, str]:

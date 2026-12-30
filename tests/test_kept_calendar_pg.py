@@ -102,6 +102,27 @@ _KEPT_COLUMNS = ("kept_at", "kept_reason", "kept_by", "purge_after", "revision")
 _MARK = ("mark",)
 
 
+def test_what_is_kept_is_counted_with_the_notes_of_answers(w):  # noqa: F811
+    """Each save under the hold adds what stood before it, and an answer written over its note; an event that is not
+    kept adds nothing."""
+    _case(w, w.bob)
+    id_, other = core._create(w, w.ada, w.bob).id, core._create(w, w.ada, w.cyd).id
+    with w.factory() as db:
+        assert kc.size(db) == (0, 0)
+    core._answer(w, w.bob, id_, 1, "yes")
+    core._answer(w, w.bob, id_, 1, "maybe")
+    note = len(_rows(w, "held_calendar_answers", id_)[0]["sealed_note"]) + cal.A_NOTE
+    with w.factory() as db:
+        assert kc.size(db) == (1, note)
+    stood = _live(w, "calendar_events", id_)[0]["bytes"]
+    core._change(w, w.ada, id_, 1, w.bob, words="Dinner")
+    core._change(w, w.ada, other, 1, w.cyd, words="Dinner")
+    kept = _rows(w, "held_calendar_answers", id_)
+    with w.factory() as db:
+        assert kc.size(db) == (1, stood + sum(len(a["sealed_note"]) + cal.A_NOTE for a in kept))
+        assert kt.totals(db) == {"files": 0, "folders": 0, "bytes": 0, "events": 1, "event_bytes": kc.size(db)[1]}
+
+
 # --------------------------------------------------------------------------- the start
 
 def test_the_start_finds_nothing_wrong_with_what_install_makes(w):  # noqa: F811

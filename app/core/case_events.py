@@ -169,18 +169,17 @@ def whose_names(db, case, *, held: bool = False) -> list:
 
 def kept_events(db, case, *, holds=None) -> Tuple[int, int]:
     """How many events ``case`` covers have something kept under a legal hold, and about how many bytes their versions
-    take, as the calendar counts an event with its people and times (calendar.space_used). With ``holds`` (the case's,
-    for its auditor) only what was kept while one of them stood: what another case kept before or after is another
-    investigation's."""
-    from sqlalchemy import and_, false, func, or_
-    from app.core.models import ComplianceCaseEvent as C, HeldCalendarEvent as K, HeldCalendarPerson as P
+    and the notes of their answers take (kept_calendar.size). With ``holds`` (the case's, for its auditor) only what was
+    kept while one of them stood: what another case kept before or after is another investigation's."""
+    from sqlalchemy import and_, false, or_
+    from app.core import kept_calendar
+    from app.core.models import ComplianceCaseEvent as C
 
-    def kept_of(what, kept, column):
-        q = db.query(what).filter(column.in_(db.query(C.event_id).filter(C.case_id == case.id)))
+    def kept_of(q, kept, column):
+        q = q.filter(column.in_(db.query(C.event_id).filter(C.case_id == case.id)))
         return q if holds is None else q.filter(or_(false(), *[and_(kept.kept_at >= h.placed_at, *(
             [kept.kept_at <= h.released_at] if h.released_at is not None else [])) for h in holds]))
-    found = {row[0] for kept, its in ((K, K.id), (P, P.event_id)) for row in kept_of(its, kept, its).distinct()}
-    return len(found), int(kept_of(func.sum(K.bytes), K, K.id).scalar() or 0)
+    return kept_calendar.size(db, kept_of)
 
 
 # --------------------------------------------------------------------------- the approval

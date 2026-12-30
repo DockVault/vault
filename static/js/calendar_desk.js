@@ -464,7 +464,7 @@
             const had = event && !less ? event.people.map((one) => one.id) : [];
             const without = readers !== 'nobody' ? []
                 : to.filter((one) => !one.sha384 && !had.includes(one.id)).map((one) => one.id);
-            return async () => {
+            const seal = async () => {
                 if (event) await keepSaid(base, to);
                 const number = event ? event.revision + 1 : 1;
                 const savedAt = now();
@@ -489,6 +489,15 @@
                         out: event.people.map((one) => one.id).filter((one) => !all.includes(one)) } : {}),
                 } };
             };
+            return Object.assign(seal, { idle: Boolean(event) && standsSo(base, words, readers, to) });
+        }
+        // Whether the event of `base` stands already as it is to be saved: the same words for the same readers, and the
+        // same people with it under the same keys. Only where this page has opened it and nothing about it is in doubt.
+        function standsSo({ event, words: its, by, list, doubts }, words, readers, to) {
+            return by === 'key' && Boolean(its && list) && !doubts.length && readers === event.readers
+                && Object.keys(words).every((name) => same(words[name], its[name]))
+                && same(to.map((one) => one.id), event.people.map((one) => one.id).sort())
+                && to.every((one) => list[one.id] === one.sha384);
         }
         async function listOf(event, { id, number, sha384, savedAt }, to) {
             const { list = null } = event || {};
@@ -536,6 +545,11 @@
             const seal = await ready({ id, base, ...to }, said, asks);
             const sealSeries = to.series && !base ? await ready(to.series, said, asks) : null;
             if (asks.length) return { asks };
+            // Nothing is changed, so nothing is sent: it would only be written once more as it is.
+            if (seal.idle && !(to.drops || []).length && !to.takes) {
+                changed(id);
+                return { id, told: {}, without: [] };
+            }
             const { body, sha384, without } = await seal();
             const copies = MARK[to.readers];
             if (sealSeries) Object.assign(body, {

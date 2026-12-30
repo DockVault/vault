@@ -173,11 +173,19 @@ as the chats' purge does, and leaves what an approval or an undo holds for its n
 
 **What it takes on the disk.** Each save under a hold keeps the version before it whole, not what differs: its text
 (up to 40 KiB), the organiser's list (up to 40 KiB), about 1 KiB for each person and 128 bytes for each time. A meeting
-of ten people is about 15 KB a save. There is no limit, and 60 saves a minute are allowed: somebody who saved the
-longest text without end would fill about 3.5 GB a day with the texts alone. What a hold keeps counts for nobody's
-storage, neither the organiser's calendar nor the deployment's limit, because a limit could only drop a version or be
-felt by whoever saves the event, who may be somebody the hold is not about and is not told of it. So it is for the
-people who hold to watch: the hold's card says about how much is kept of the calendars (`kept.event_bytes`), and it goes
+of ten people is about 15 KB a save. Two things keep that small, for everybody alike and with a hold or without one. A
+save that changes nothing is not sent: the page has the event open and finds the same words for the same people under
+the same keys (`standsSo` in `static/js/calendar_desk.js`). The vault could not tell that itself, because every save is
+sealed under a new key and looks different. And what writes over something that stood there (a save, more people, an
+answer) has a limit for the hour beside the one for the minute (`AGAIN_LIMIT` in `app/api/calendar_router.py`): whoever
+is past it is asked to wait and nothing of theirs is written, so nothing is there that a hold did not keep. Cancelling
+and deleting are not counted in it.
+
+There is no limit on what is kept. What a hold must keep is always kept, and it counts for nobody's storage, neither the
+organiser's calendar nor the deployment's limit, because a limit could only drop a version or be felt by whoever saves
+the event, who may be somebody the hold is not about and is not told of it. So it is for the people who hold to watch:
+the hold's card says about how much is kept of the calendars (`kept.event_bytes`: the versions with their people and
+times, and the notes of answers), Settings -> Storage says it for all holds together (`kept_for_cases`), and it goes
 with the purge.
 
 What a case shows of what was kept, and its export: `calendars-in-cases.md`, sections 2 and 3.

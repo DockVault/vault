@@ -794,7 +794,7 @@ def test_what_a_later_page_put_beside_an_event_is_said_and_kept(people):  # noqa
         window.CalendarText = { ...its, block: (kind, words, how) =>
             its.block(kind, kind === 'event' ? { ...words, beside } : words, how) };
         window.asBefore = () => { window.CalendarText = its; }; }""", beside)
-    people.save("ada", people.draft("ada", id_))
+    people.save("ada", people.draft("ada", id_, place="Pier 4"))
     people.page.evaluate("() => window.asBefore()")
     assert _doubts(people.read("bob", id_)) == ["more"]
     people.save("ada", people.draft("ada", id_, title="Another title"))
@@ -1150,6 +1150,42 @@ def test_a_page_puts_nobody_out_whom_it_did_not_see(people):  # noqa: F811
     people.save("ada", people.draft("ada", id_, title="Dinner", people=[people.id["ada"], people.id["bob"]]))
     assert people.read("bob", id_)["words"]["title"] == "Dinner"
     assert _failed(people.read, "cyd", id_).why == "gone"
+
+
+def _sent(people):  # noqa: F811
+    """What the pages sent to be written of events since they were asked last."""
+    return [one for one in _requests(people) if one[0] != "GET" and "/calendar/events" in one[1]]
+
+
+@pytest.mark.parametrize("readers", ["nobody", "server"])
+def test_a_save_that_changes_nothing_writes_nothing(people, readers):  # noqa: F811
+    """The same words for the same people under the same keys are there already. Anything else is saved."""
+    people.w.rule(readers)
+    id_ = people.save("ada", people.new("ada", "bob", "eve", readers=readers, text="Bring the plan"))
+    before = people.read("ada", id_)
+    _requests(people)
+    for _again in range(3):
+        assert people.save("ada", people.draft("ada", id_)) == id_
+    assert _sent(people) == []
+    now = people.read("ada", id_)
+    assert (now["event"], now["words"], now["doubts"]) == (before["event"], before["words"], [])
+    revision = before["event"]["revision"]
+    for changes in ({"title": "Dinner"}, {"text": ""}, {"place": "Pier 4"}, {"icon": "cake"}, {"may_propose": False},
+                    {"people_visible": False}, {"people": [people.id["ada"], people.id["bob"]]}):
+        people.save("ada", people.draft("ada", id_, **changes))
+        revision += 1
+        assert people.read("ada", id_)["event"]["revision"] == revision, changes
+        assert people.save("ada", people.draft("ada", id_)) == id_
+        assert people.read("ada", id_)["event"]["revision"] == revision, "and then it stands so"
+
+
+def test_a_save_that_changes_no_word_is_one_where_somebody_has_another_key(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.new_key("bob")
+    assert people.read("bob", id_)["words"] is None
+    people.save("ada", people.draft("ada", id_))
+    sheet = people.read("bob", id_)
+    assert (sheet["words"]["title"], sheet["event"]["revision"]) == ("Lunch", 2)
 
 
 # ---- answers that never come ----

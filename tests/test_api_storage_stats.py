@@ -21,7 +21,7 @@ def test_storage_stats_shape(admin):
                 "allocated_bytes", "vault_count"):
         assert isinstance(body[key], int) and body[key] >= 0
     kept = body["kept_for_cases"]
-    assert set(kept) == {"files", "folders", "bytes"}
+    assert set(kept) == {"files", "folders", "bytes", "events", "event_bytes"}
     assert all(isinstance(kept[k], int) and kept[k] >= 0 for k in kept)
     # `used` is the vaults' bytes alone; the deployment's limit counts the kept ones too, and says so by name.
     assert body["on_disk_bytes"] == body["limit_counts_bytes"] == body["used"] + kept["bytes"]

@@ -104,13 +104,35 @@ def test_the_storage_page_counts_what_holds_keep(world):
     db.add(m.HeldFolder(id=uuid.uuid4(), vault_id=vault.id))
     db.commit()
     stats = run_coroutine(api.storage_stats(current_user=admin, db=db))
-    assert stats["kept_for_cases"] == {"files": 2, "folders": 1, "bytes": 3000}
+    assert stats["kept_for_cases"] == {"files": 2, "folders": 1, "bytes": 3000, "events": 0, "event_bytes": 0}
     assert stats["used"] == 30 and stats["on_disk_bytes"] == 3030
     db.query(m.HeldFile).delete()
     db.query(m.HeldFolder).delete()
     db.commit()
     stats = run_coroutine(api.storage_stats(current_user=admin, db=db))
-    assert stats["kept_for_cases"] == {"files": 0, "folders": 0, "bytes": 0} and stats["on_disk_bytes"] == 30
+    assert not any(stats["kept_for_cases"].values()) and stats["on_disk_bytes"] == 30
+
+
+def test_the_storage_page_counts_what_holds_keep_of_calendars_and_no_limit_does(world):
+    """The versions of events and the notes of answers, each event once, whichever hold keeps them; what they take is
+    said, and counts neither against the deployment's limit nor among the vaults' files on the disk."""
+    from _async_run import run_coroutine
+    from app.api import api_server as api
+    from app.core import calendar as cal
+    from app.services import vault_service as vs
+    db, _root, _owner, _vault = world
+    admin = m.User(id=uuid.uuid4(), username="ada", password_hash="x", role=m.RoleEnum.ADMIN, is_active=True)
+    first, second = uuid.uuid4(), uuid.uuid4()
+    now = datetime.utcnow()
+    db.add_all([admin, *(m.HeldCalendarEvent(id=first, revision=n, bytes=5000 * n, kept_at=now) for n in (1, 2, 3)),
+                m.HeldCalendarPerson(event_id=first, user_id=uuid.uuid4(), revision=3, kept_at=now),
+                m.HeldCalendarAnswer(id=uuid.uuid4(), event_id=second, sealed_note=b"n" * 300, kept_at=now),
+                m.HeldCalendarAnswer(id=uuid.uuid4(), event_id=first, kept_at=now)])
+    db.commit()
+    stats = run_coroutine(api.storage_stats(current_user=admin, db=db))
+    assert stats["kept_for_cases"] == {"files": 0, "folders": 0, "bytes": 0, "events": 2,
+                                       "event_bytes": 30_000 + 300 + 2 * cal.A_NOTE}
+    assert stats["on_disk_bytes"] == stats["limit_counts_bytes"] == vs.deployment_storage_used(db) == 30
 
 
 def _kept_file(db, vault, size):
@@ -166,6 +188,35 @@ def test_the_check_as_a_files_row_is_written_counts_them_and_a_vaults_own_limit_
         _claim(db, root, vault, 71, removed)
     assert (refused.value.kind, refused.value.used, refused.value.cap) == ("deployment", 1030, 1100)
     assert len(removed) == 2, "each refused file is removed"
+
+
+def _line(kept):
+    """What the storage page says of ``kept``, or None for no line: its own function, run in Node."""
+    from test_person_card_page import _node
+    js = (ROOT / "static" / "js" / "compliance.js").read_text(encoding="utf-8")
+    fn = "function renderKeptForCases(stats)" + js.split("function renderKeptForCases(stats)", 1)[1].split(
+        "\n    }\n", 1)[0] + "\n}\n"
+    return _node("""{
+let line = null;
+const sizeText = (bytes) => bytes + ' B';
+const el = () => ({ style: {}, remove() { line = null; } });
+const document = { getElementById: (id) => (id === 'storage-stat-allocated'
+    ? { insertAdjacentElement(_where, made) { line = made; } } : line) };
+%s
+renderKeptForCases({ kept_for_cases: %s });
+out(line && line.textContent);
+}""" % (fn, kept))
+
+
+def test_the_kept_line_says_events_of_calendars_beside_the_files_or_alone():
+    files = ("Kept for cases: 2 files, 9 B (deleted under a legal hold; on this disk and counted in the deployment's "
+             "storage limit, in no vault's size)")
+    assert _line("{ files: 2, folders: 0, bytes: 9, events: 0, event_bytes: 0 }") == files
+    assert _line("{ files: 2, folders: 0, bytes: 9, events: 3, event_bytes: 70 }") == (
+        files + "; 3 events of calendars as they were, about 70 B (in the database, counted in no limit)")
+    assert _line("{ files: 0, folders: 0, bytes: 0, events: 1, event_bytes: 7 }") == (
+        "Kept for cases: 1 event of a calendar as it was, about 7 B (in the database, counted in no limit)")
+    assert _line("{ files: 0, folders: 0, bytes: 0, events: 0, event_bytes: 0 }") is None
 
 
 def test_the_settings_storage_view_shows_the_kept_line():

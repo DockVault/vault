@@ -574,15 +574,19 @@ def kept_epochs(db, vault_id) -> tuple:
 
 
 def totals(db) -> dict:
-    """What the kept tables hold: {files, folders, bytes}. Kept bytes are on the deployment's disk but in no
-    vault's counters."""
+    """What the kept tables hold: {files, folders, bytes, events, event_bytes}. Kept bytes are on the deployment's
+    disk but in no vault's counters. ``event_bytes``: about how much the calendars' events take as they were
+    (app/core/kept_calendar.py), in the database and in no limit."""
     from sqlalchemy import func
+    from app.core import kept_calendar
     from app.core.models import HeldFile, HeldFolder
     if not _readable(db):
-        return {"files": 0, "folders": 0, "bytes": 0}
+        return {"files": 0, "folders": 0, "bytes": 0, "events": 0, "event_bytes": 0}
     files, size = db.query(func.count(HeldFile.id), func.coalesce(func.sum(HeldFile.size_bytes), 0)).one()
     folders = db.query(func.count(HeldFolder.id)).scalar()
-    return {"files": int(files or 0), "folders": int(folders or 0), "bytes": int(size or 0)}
+    events, event_bytes = kept_calendar.size(db)
+    return {"files": int(files or 0), "folders": int(folders or 0), "bytes": int(size or 0), "events": events,
+            "event_bytes": event_bytes}
 
 
 def kept_bytes(db) -> int:

@@ -12,6 +12,7 @@ import pytest
 from test_cases import (TEXT, _approve, _ask, _refused, _rows, _vaults, db, people, settings, told)  # noqa: F401
 
 from app.api import compliance_router as cr
+from app.core import calendar as cal
 from app.core import case_chats as cch
 from app.core import case_eligibility
 from app.core import case_events as ce
@@ -370,6 +371,16 @@ def test_a_hold_placed_on_its_own_tells_whose_calendar_it_keeps_at_every_step(db
     db.commit()
     assert cr._hold_view(db, case, people.ada, THEN)["kept"]["event_bytes"] == 60_503
     assert ce.kept_events(db, case, holds=db.query(m.LegalHoldVault).filter_by(case_id=case.id).all()) == (1, 60_003)
+    # The notes of answers take room too, also of an event of which nothing else is kept.
+    other = _event(db, people.otto)
+    db.add_all([m.HeldCalendarAnswer(id=uuid.uuid4(), event_id=event.id, sealed_note=b"n" * 200,
+                                     kept_at=datetime.utcnow() + timedelta(seconds=1)),
+                m.ComplianceCaseEvent(case_id=case.id, event_id=other.id, through_id=people.otto.id,
+                                      since=datetime.utcnow(), first_revision=1),
+                m.HeldCalendarAnswer(id=uuid.uuid4(), event_id=other.id, kept_at=datetime.utcnow())])
+    db.commit()
+    kept = cr._hold_view(db, case, people.ada, THEN)["kept"]
+    assert (kept["events"], kept["event_bytes"]) == (2, 60_503 + 200 + 2 * cal.A_NOTE)
     assert _notices(db, "hold_placed")[str(people.otto.id)] == {"vaults": 0, "calendar": True}
     (note,) = db.query(m.Notification).filter_by(user_id=people.otto.id).all()
     assert note.title == "Legal hold on your calendar"

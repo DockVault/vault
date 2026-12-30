@@ -14149,7 +14149,8 @@ async def storage_stats(
     allocated = int(db.query(_f.coalesce(_f.sum(Vault.size_limit), 0)).filter(
         Vault.is_active == True).scalar() or 0)  # noqa: E712
     limit = deployment_storage_limit_bytes(db)
-    # Files a legal hold keeps after their deletion: on this disk, in no vault's counters.
+    # Files a legal hold keeps after their deletion: on this disk, in no vault's counters. And the calendars' events
+    # as they were: in the database, in none of the sums below.
     from app.core import kept_tables
     kept = kept_tables.totals(db)
     # The free space the storage volume keeps (app/core/free_space.py): 0 when it is off or cannot be judged.

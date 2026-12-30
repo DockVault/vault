@@ -71,13 +71,13 @@
 
     // Settings -> Storage: what legal holds keep after their deletion (GET /storage/stats, kept_for_cases). Those
     // bytes are on the disk and count toward the deployment's storage limit, but in no vault's size, so the line
-    // says so beside the totals.
+    // says so beside the totals. Events of calendars as they were are kept in the database and count in no limit.
     function renderKeptForCases(stats) {
         const anchor = document.getElementById('storage-stat-allocated');
         if (!anchor) return;
         let line = document.getElementById('storage-stat-kept');
         const kept = (stats && stats.kept_for_cases) || null;
-        if (!kept || !(kept.files || kept.folders)) {
+        if (!kept || !(kept.files || kept.folders || kept.events)) {
             if (line) line.remove();
             return;
         }
@@ -87,9 +87,18 @@
             line.style.display = 'block';
             anchor.insertAdjacentElement('afterend', line);
         }
-        line.textContent = 'Kept for cases: ' + kept.files + (kept.files === 1 ? ' file, ' : ' files, ')
-            + sizeText(kept.bytes) + ' (deleted under a legal hold; on this disk and counted in the deployment\'s '
-            + 'storage limit, in no vault\'s size)';
+        const parts = [];
+        if (kept.files || kept.folders) {
+            parts.push(kept.files + (kept.files === 1 ? ' file, ' : ' files, ') + sizeText(kept.bytes)
+                + ' (deleted under a legal hold; on this disk and counted in the deployment\'s storage limit, '
+                + 'in no vault\'s size)');
+        }
+        if (kept.events) {
+            parts.push(kept.events + (kept.events === 1 ? ' event of a calendar as it was, about '
+                : ' events of calendars as they were, about ') + sizeText(kept.event_bytes)
+                + ' (in the database, counted in no limit)');
+        }
+        line.textContent = 'Kept for cases: ' + parts.join('; ');
     }
 
     window.renderKeptForCases = renderKeptForCases;

@@ -348,6 +348,21 @@ def _models() -> list:
             (m.HeldCalendarAnswer, m.HeldCalendarAnswer.event_id), (m.HeldItemKeyCopy, m.HeldItemKeyCopy.event_id)]
 
 
+def size(db, narrow=lambda q, kept, event: q) -> tuple:
+    """(events, bytes): of how many events something is kept, and about how much their versions and the notes of
+    answers take, counted as the calendar counts them (app/core/calendar.py). ``narrow`` (the query, the kept table's
+    model, its event column) leaves out what is not asked about."""
+    from sqlalchemy import func, union
+    from app.core import calendar as cal
+    from app.core.models import HeldCalendarAnswer as A, HeldCalendarEvent as K, HeldCalendarPerson as P
+    which = union(*(narrow(db.query(its), kept, its).statement
+                    for kept, its in ((K, K.id), (P, P.event_id), (A, A.event_id)))).subquery()
+    note = func.coalesce(cal.length(db, A.sealed_note), 0) + cal.A_NOTE
+    return db.query(func.count()).select_from(which).scalar(), sum(
+        int(narrow(db.query(func.coalesce(func.sum(its), 0)), kept, event).scalar())
+        for its, kept, event in ((K.bytes, K, K.id), (note, A, A.event_id)))
+
+
 def purgeable(column, now):
     """Kept rows (``column``: their event) that may be purged: no case that covers the event has a hold that stands,
     nor one whose release or lapse waits for its purge."""

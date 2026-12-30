@@ -173,7 +173,7 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert r.ask(r.ada, "DELETE", f"/calendar/events/{id_}")[0] == 200
     assert _read(r, r.ada, id_) == [] and r.ask(r.bob, "GET", MARCH)[1] == {"events": []}
     assert _rows(r, "audit_logs") == [], "nothing about single events is written down"
-    assert set(r.counted) == {f"calendar_{name}" for name in ("read", "save", "answer", "own", "public_keys")}
+    assert set(r.counted) == {f"calendar_{name}" for name in ("read", "save", "again", "answer", "own", "public_keys")}
 
 
 def test_all_a_body_says_arrives(r):
@@ -346,6 +346,27 @@ def test_without_a_calendar_every_route_refuses(r):
     for method, path, body in tried:
         assert r.ask(r.ada, method, path, body)[0] == 403, (method, path)
     assert r.counted == [] and len(_rows(r, "calendar_events")) == 1
+
+
+def test_what_is_written_over_something_has_a_limit_for_the_hour_and_calling_off_has_none(r, monkeypatch):
+    """Whoever changes events and answers very often is asked to wait, in words that say nothing was saved, and nothing
+    was: what stood goes on standing. A new event, a cancellation and a deletion go through."""
+    id_, other = _made(r, r.bob), _made(r, r.bob)
+    before = _rows(r, "calendar_events"), _rows(r, "calendar_people"), _rows(r, "calendar_answers")
+    monkeypatch.setattr(rate_limiter, "check_rate_limit",
+                        lambda *_its, prefix="", **_more: (prefix != "calendar_again", 1, 0))
+    more = {**_saw(r, id_, 1), "copies": {"shown": "nobody"}, "people": [_person(r, r.cyd)],
+            "sender_key_sha384": r.key[r.ada], "list": _list(r, id_)}
+    refused = (429, {"detail": calendar_router.AGAIN})
+    assert r.ask(r.ada, "PUT", f"/calendar/events/{id_}", _again(r, id_, 1, r.bob)) == refused
+    assert r.ask(r.ada, "POST", f"/calendar/events/{id_}/people", more) == refused
+    assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/answer", _said(r, r.bob, id_, 1, 1)) == refused
+    assert (_rows(r, "calendar_events"), _rows(r, "calendar_people"), _rows(r, "calendar_answers")) == before
+    _made(r, r.bob)
+    assert r.ask(r.ada, "POST", f"/calendar/events/{id_}/cancel")[0] == 200
+    assert r.ask(r.ada, "DELETE", f"/calendar/events/{other}")[0] == 200
+    limit, window, _name = calendar_router.AGAIN_LIMIT
+    assert window == 3600 and limit < 60 * calendar_router.SAVE_LIMIT[0], "or it would never be met"
 
 
 def test_a_flood_and_a_limiter_that_is_away(r):
@@ -589,13 +610,14 @@ def test_each_kind_of_request_has_a_limit_of_its_own(r):
             (r.ada, "POST", "/calendar/own", {}, "calendar_read"),
             (r.ada, "POST", f"/calendar/events/{id_}/cancel", None, "calendar_save"),
             (r.ada, "POST", "/calendar/events/bring-in", {"events": _of_a_file(r, 1)}, "calendar_bring_in"),
-            (r.bob, "PUT", f"/calendar/events/{id_}/answer", _said(r, r.bob, id_, 1, 1), "calendar_answer"),
+            (r.bob, "PUT", f"/calendar/events/{id_}/answer", _said(r, r.bob, id_, 1, 1),
+             ("calendar_answer", "calendar_again")),
             (r.bob, "POST", "/calendar/keys", {"ids": [id_]}, "calendar_keys"),
             (r.bob, "POST", "/calendar/public-keys", {"people": [str(r.ada)]}, "calendar_public_keys"),
             (r.bob, "POST", f"/calendar/events/{id_}/leave", None, "calendar_own")):
         r.counted.clear()
         r.ask(who, method, path, body)
-        assert r.counted == [prefix], path
+        assert r.counted == ([prefix] if isinstance(prefix, str) else list(prefix)), path
     limits = {limit[2]: limit[:2] for limit in vars(calendar_router).values()
               if isinstance(limit, tuple) and len(limit) == 3 and str(limit[2]).startswith("calendar_")}
     assert limits["calendar_read"] == (240, 60) and limits["calendar_save"] == (60, 60)
