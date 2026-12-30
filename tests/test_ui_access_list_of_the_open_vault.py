@@ -44,9 +44,14 @@ def two_vaults(admin):
                 admin.delete(f"/groups/{v['group']['id']}")
 
 
-def _departments_of(v):
-    """What the vault's list of departments says once it is read: its one department, or why it has none."""
-    return v["group"]["name"] if v["group"] else "a department cannot be given access"
+def _expect_departments_of(page, v, timeout=5000):
+    """The vault's list of departments has been read: it names its one department. On a personal vault, where none can
+    have access, it is not there."""
+    if v["group"]:
+        expect(page.locator(DEPARTMENTS)).to_contain_text(v["group"]["name"], timeout=timeout)
+    else:
+        expect(page.locator(DEPARTMENTS)).to_have_text("", timeout=timeout)
+        expect(page.locator("#vault-group-access")).to_be_hidden()
 
 
 def _open(page, v):
@@ -91,7 +96,7 @@ def test_a_late_answer_about_another_vault_changes_nothing(page, admin_creds, tw
     _wait_for(page, held, 2)
     _open(page, second)
     expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(second))
+    _expect_departments_of(page, second)
     _let_go(page, held, status)
     expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
     expect(page.locator(PEOPLE)).not_to_contain_text(first["person"]["_username"])
@@ -107,7 +112,7 @@ def test_the_people_of_the_vault_before_go_before_the_answer_comes(page, admin_c
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
     expect(page.locator(PEOPLE)).to_contain_text(first["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(first))
+    _expect_departments_of(page, first)
     _hold(page, second, held)
     _open(page, second)
     _wait_for(page, held, 2)
@@ -115,7 +120,7 @@ def test_the_people_of_the_vault_before_go_before_the_answer_comes(page, admin_c
     expect(page.locator(DEPARTMENTS)).to_have_text("Loading which departments have access…")
     _let_go(page, held)
     expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(second))
+    _expect_departments_of(page, second)
 
 
 @pytest.mark.parametrize("status", [None, 500], ids=["answered", "failed"])
@@ -188,12 +193,12 @@ def test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere(page, adm
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
     expect(page.locator(PEOPLE)).to_contain_text(first["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(first))
+    _expect_departments_of(page, first)
     assert page.evaluate(KEEP, where) is True
     if switched:
         _open(page, second)
         expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
-        expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(second))
+        _expect_departments_of(page, second)
     sent = _changes(page)
     page.evaluate(PRESS_KEPT, [value, another_group["id"]])
     if not switched:
@@ -331,7 +336,7 @@ def test_a_list_the_vault_was_too_busy_for_is_waited_for(page, admin_creds, two_
         _answers(page, f"**/vaults/{first['vault']['id']}/{what}", BUSY)
     _open(page, first)
     expect(page.locator(PEOPLE)).to_contain_text(first["person"]["_username"], timeout=10000)
-    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(first), timeout=10000)
+    _expect_departments_of(page, first, timeout=10000)
 
 
 def test_a_list_that_could_not_be_read_never_says_that_nobody_has_access(page, admin_creds, two_vaults):
@@ -340,7 +345,8 @@ def test_a_list_that_could_not_be_read_never_says_that_nobody_has_access(page, a
     for what in ("permissions", "group-access"):
         _answers(page, f"**/vaults/{first['vault']['id']}/{what}", BROKE)
     _open(page, first)
-    lost = ((DEPARTMENTS, "Which departments have access could not be loaded.", _departments_of(first)),
+    group = first["group"]["name"] if first["group"] else ""
+    lost = ((DEPARTMENTS, "Which departments have access could not be loaded.", group),
             (PEOPLE, "Who has access could not be loaded.", first["person"]["_username"]))
     for box, says, _ in lost:
         expect(page.locator(box)).to_have_text(re.compile(rf"^\s*{re.escape(says)}\s*Try again\s*$"))

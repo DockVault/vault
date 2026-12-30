@@ -922,7 +922,7 @@ out(shapes);
     body = APP[groups:APP.index("\n}\n", groups)]
     assert "const addable = oneByOne ? [] :" in body and "cannot be given access." in body
     assert "if (oneByOne) sel.disabled = true;" in body, "a department's access is not changed there either"
-    assert "if (oneByOne && !accessList.length) body = '';" in body
+    assert "if (oneByOne && !accessList.length) { el.replaceChildren(); return; }" in body
     assert "await AccountPages.discoveryPolicy();" in body
     tags = APP.index("function populateShareTags()")
     body = APP[tags:APP.index("\n}\n", tags)]

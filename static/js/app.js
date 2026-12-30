@@ -29526,20 +29526,32 @@ async function revokeVaultPermission(userId, vault) {
 }
 
 // --- Vault department (group) access ----------------------------------------
+// Whether the departments' part of the tab is there (``shown``), and whether the sentence over the tab speaks of them.
+function showDepartmentAccess(shown, named = shown) {
+    document.getElementById('vault-group-access').hidden = !shown;
+    document.getElementById('vault-access-lead').textContent = named
+        ? 'Choose which departments and people can open this vault.' : 'Choose which people can open this vault.';
+}
+
 async function loadVaultGroupAccess() {
     const el = document.getElementById('vault-group-access-list');
     if (!el || !state.currentVault) return;
     const vault = state.currentVault;
+    // Where people share only with their contacts and no department has access, nothing is said of departments.
+    const zeroKnowledge = isZkVault(vault);
+    showDepartmentAccess(!sharingWithContactsOnly(), !sharingWithContactsOnly() && !zeroKnowledge);
     listsAccessTo(vault, el, _el('div', 'text-tertiary text-sm p-sm', 'Loading which departments have access…'));
     // Zero-knowledge vaults can't be shared to a department: a group has no key,
     // so the server rejects group grants. Explain it instead of showing dead UI;
     // sharing is per-user (the DEK is wrapped to each recipient).
-    if (isZkVault(state.currentVault)) {
+    if (zeroKnowledge) {
         el.replaceChildren();
         const note = document.createElement('div');
         note.className = 'text-tertiary text-sm p-sm';
-        note.textContent = 'A zero-knowledge vault is shared with people one by one. Add them above.';
+        note.textContent = 'A zero-knowledge vault is shared with people one by one. Add them below.';
         el.appendChild(note);
+        if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
+        if (isOpenVault(vault)) showDepartmentAccess(!sharingWithContactsOnly(), false);
         return;
     }
     try {
@@ -29558,6 +29570,8 @@ async function loadVaultGroupAccess() {
         if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
         if (!isOpenVault(vault)) return;
         const oneByOne = sharingWithContactsOnly();
+        showDepartmentAccess(!oneByOne || accessList.length > 0);
+        if (oneByOne && !accessList.length) { el.replaceChildren(); return; }
         const addable = oneByOne ? [] : (Array.isArray(groups) ? groups : []).filter(g => !accessIds.has(g.id));
         // Department access rendered as the SAME .data-table as the per-user permissions table:
         // member count, an inline editable access level (the grant endpoint upserts), granted date,
@@ -29602,7 +29616,6 @@ async function loadVaultGroupAccess() {
                 : 'No departments have access yet — only the owner and individually-added users can open this vault.'
                     + (groups ? ' Use “Add a department” above to grant a whole department access.' : '')}</div>`;
         }
-        if (oneByOne && !accessList.length) body = '';      // no word of adding one: the note below says why
         el.replaceChildren();
         el.insertAdjacentHTML('beforeend', addRow + body);
         if (!groups && !oneByOne) {
@@ -29632,6 +29645,7 @@ async function loadVaultGroupAccess() {
         el.querySelectorAll('.vga-members').forEach(b => { b.onclick = () => openGroupMembersModal(b.dataset.groupId, b.dataset.groupName); });
     } catch (e) {
         if (!isOpenVault(vault)) return;
+        showDepartmentAccess(true);
         el.replaceChildren(listNotLoaded('Which departments have access could not be loaded.', e, loadVaultGroupAccess));
     }
 }
