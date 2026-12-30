@@ -28,7 +28,7 @@ def _function(name):
 
 
 PAGE = r"""
-const { oneByOne, known, zk, access, breaks } = JSON.parse(process.argv[1]);
+const { oneByOne, known, zk, access, breaks, left } = JSON.parse(process.argv[1]);
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
 const put = (id, inside) => { const n = document.createElement('div'); n.id = id;
@@ -44,17 +44,19 @@ const vault = { id: 'v1' };
 const state = { currentVault: vault };
 const currentUser = { role: 'user' };
 let said = known;                    // whether the page has heard yet how people are found here
-const AccountPages = { oneByOne: () => said && oneByOne, discoveryPolicy: async () => { said = true; } };
+const AccountPages = { oneByOne: () => said && oneByOne,
+                       discoveryPolicy: async () => { said = true; if (left) leaves(); } };
 const isZkVault = () => zk, isOpenVault = (v) => state.currentVault === v;
 const callerDepartments = async () => [];
 const apiRequest = async () => { if (breaks) throw new Error('down'); return access; };
 const parseServerTime = (t) => new Date(t), chipColorValue = () => 'blue', escapeHtml = (t) => t, iconSvg = () => '';
 const People = { placeholder: () => '' };
 const now = () => [!card.hidden, lead.textContent];
+const leaves = () => { state.currentVault = { id: 'v2' }; card.hidden = false; lead.textContent = 'the other one'; };
 """
 
 
-def _tab(one_by_one=False, known=True, zk=False, access=(), breaks=False):
+def _tab(one_by_one=False, known=True, zk=False, access=(), breaks=False, left=False):
     """What the tab shows as it opens and once the list is read: [the part is there, the sentence], and its text."""
     node = shutil.which("node")
     assert node, "these tests need Node"
@@ -65,7 +67,8 @@ const reading = loadVaultGroupAccess();
 const first = now();
 reading.then(() => console.log(JSON.stringify([first, now(), list.textContent, drawn.length])));
 """
-    given = {"oneByOne": one_by_one, "known": known, "zk": zk, "access": list(access), "breaks": breaks}
+    given = {"oneByOne": one_by_one, "known": known, "zk": zk, "access": list(access), "breaks": breaks,
+             "left": left}
     done = subprocess.run([node, "-e", script, json.dumps(given)], capture_output=True, text=True, encoding="utf-8",
                           cwd=ROOT, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
@@ -98,6 +101,11 @@ def test_a_zero_knowledge_vault_says_where_people_are_added():
     assert first == then == [True, PEOPLE]
     assert text == "A zero-knowledge vault is shared with people one by one. Add them below."
     assert INDEX.index('id="vault-group-access-list"') < INDEX.index('id="add-permission-btn"')
+
+
+def test_whoever_opened_another_vault_meanwhile_keeps_what_that_one_says():
+    _, then, _, _ = _tab(one_by_one=True, known=False, zk=True, left=True)
+    assert then == [True, "the other one"]
 
 
 @pytest.mark.parametrize("one_by_one", [False, True])
