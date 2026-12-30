@@ -67,6 +67,7 @@ def world(sessions, person, tmp_path, monkeypatch):                             
     monkeypatch.setattr(rate_limiter, "_cb_is_open", lambda now: False)
     monkeypatch.setattr(api, "_bearer_credentials", lambda request: SimpleNamespace(credentials="x"))
     monkeypatch.setattr(api, "_admitted_again", lambda db, *a: (db.get(m.User, person), None))
+    monkeypatch.setattr(api, "DELETE_FILES_SECONDS", 600)       # only a test about that time runs out of it
     vault, other = uuid.uuid4(), uuid.uuid4()
     ids = [uuid.uuid4() for _ in range(MANY)]
     with sessions() as db:

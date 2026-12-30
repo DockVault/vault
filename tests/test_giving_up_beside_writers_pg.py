@@ -235,7 +235,7 @@ def _sessions(watcher, where):
 
 
 def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_no_longer_than_the_hold(
-        vault_engine, watcher, monkeypatch):
+        vault_engine, watcher, monkeypatch, the_short_wait):
     w = _seed(vault_engine)
     monkeypatch.setattr(hybrid_keys, "check_identity", lambda *a: None)
     capacity = vault_engine.pool.size() + vault_engine.pool._max_overflow

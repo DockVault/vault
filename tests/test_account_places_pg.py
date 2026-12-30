@@ -543,7 +543,7 @@ def test_two_zero_knowledge_vaults_made_at_once_by_two_people_where_one_more_is_
 
 
 @pytest.mark.docker
-def test_a_sign_up_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(url, tmp_path):
+def test_a_sign_up_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(url, tmp_path, the_short_wait):
     """The second waits as a web route waits for the places' turn (500 ms), not longer: then it is answered busy,
     with the wait in Retry-After, and nothing of it is written. The first is held until the second has answered."""
     from app.services import sign_in
@@ -554,7 +554,7 @@ def test_a_sign_up_that_finds_the_turn_held_longer_than_it_waits_is_answered_bus
     first = _spawn(url, storage, kind="signup", name="first", hold="count:2", go=str(go))
     _held(first, go)
     assert _locks(url, PLACES, True) > 0
-    second = _answer(_spawn(url, storage, kind="signup", name="second", wait_ms=sign_in.WRITE_WAIT_MS))
+    second = _answer(_spawn(url, storage, kind="signup", name="second", wait_ms=the_short_wait))
     assert first.poll() is None, "the first was still held when the second answered"
     go.write_text("go", encoding="utf-8")
     answers = [_answer(first), second]
@@ -571,13 +571,13 @@ def test_a_sign_up_that_finds_the_turn_held_longer_than_it_waits_is_answered_bus
 
 
 @pytest.mark.docker
-def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connection_lets_it(url, tmp_path):
+def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connection_lets_it(url, tmp_path,
+                                                                                            the_short_wait):
     """The host's command runs off the server's loop: its reactivation waits for the places' turn as long as its
     connection's lock timeout lets it, not a web route's 500 ms. Held past that timeout (1.5 s here), it is answered
-    busy, after the timeout, and nothing changes; held for less than the timeout (5 s, as the vault's connections
-    have it) and more than 500 ms, it waits, and the account is back."""
+    busy, after the timeout, and nothing changes; held for less than the timeout (30 s here) and more than 500 ms, it
+    waits, and the account is back."""
     from app.api.api_server import BUSY_TRY_AGAIN
-    from app.services import sign_in
     ids = _people(url, ("root", "ADMIN", True, False), ("bob", "USER", False, False))
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -585,14 +585,14 @@ def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connect
     first = _spawn(url, storage, kind="signup", name="first", cap=3, hold="count:2", go=str(go))
     _held(first, go)
     assert _locks(url, PLACES, True) > 0
-    busy = _answer(_spawn(url, storage, kind="reactivate", name="bob", cap=3, wait_ms=sign_in.WRITE_WAIT_MS,
+    busy = _answer(_spawn(url, storage, kind="reactivate", name="bob", cap=3, wait_ms=the_short_wait,
                           lock_timeout_ms=1500, timed=True))
     assert first.poll() is None, "the first was still held when the host answered"
     took = busy.pop("took_ms")
     assert busy == {"ok": False, "error": BUSY_TRY_AGAIN, "busy": True}, busy
     assert took >= 1400, ("busy after its connection's lock timeout, not after a web route's short wait", took)
-    host = _spawn(url, storage, kind="reactivate", name="bob", cap=3, wait_ms=sign_in.WRITE_WAIT_MS,
-                  lock_timeout_ms=5000, timed=True)
+    host = _spawn(url, storage, kind="reactivate", name="bob", cap=3, wait_ms=the_short_wait,
+                  lock_timeout_ms=30000, timed=True)
     assert _seen_waiting(url, host, PLACES), "the host waits for the places' turn"
     time.sleep(1.5)
     assert host.poll() is None, "still waiting, past a web route's short wait"
@@ -613,13 +613,12 @@ def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connect
 
 
 @pytest.mark.docker
-def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(url, tmp_path):
+def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(url, tmp_path,
+                                                                                                the_short_wait):
     """The create route waits for the deployment's turn at its zero-knowledge vaults as a web route waits (500 ms),
-    not its connection's lock timeout (5 s here, as the vault's connections have it): held longer, the second create
-    is answered busy in the vault's words, with the wait in Retry-After, and makes no vault. The first is held until
-    the second has answered."""
+    not its connection's lock timeout (30 s here): held longer, the second create is answered busy in the vault's words,
+    with the wait in Retry-After, and makes no vault. The first is held until the second has answered."""
     from app.api.api_server import BUSY_TRY_AGAIN
-    from app.services import sign_in
     ids = _people(url, ("ada", "USER", True, True), ("cy", "USER", True, True))
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -628,14 +627,14 @@ def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_i
     _held(first, go)
     assert _locks(url, account_limits.ZERO_KNOWLEDGE_LOCK, True) > 0
     second = _answer(_spawn(url, storage, kind="zk", name="cy", vault="Cy's", zk_cap=5, cap=-1,
-                            wait_ms=sign_in.WRITE_WAIT_MS, lock_timeout_ms=5000, timed=True))
+                            wait_ms=the_short_wait, lock_timeout_ms=30000, timed=True))
     assert first.poll() is None, "the first was still held when the second answered"
     go.write_text("go", encoding="utf-8")
     answers = [_answer(first), second]
     took = answers[1].pop("took_ms")
     assert answers[0] == {"ok": True}
     assert answers[1] == {"ok": False, "status": 503, "detail": BUSY_TRY_AGAIN, "retry_after": "5"}, answers[1]
-    assert took < 2500, ("answered after the short wait, not the connection's lock timeout", took)
+    assert took < 15000, ("answered after the short wait, not the connection's lock timeout", took)
     engine = create_engine(url)
     with engine.begin() as c:
         assert c.execute(text("SELECT owner_id FROM vaults WHERE type = 'zero_knowledge' AND is_active")

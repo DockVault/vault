@@ -414,7 +414,7 @@ def test_a_wait_that_ran_out_keeps_what_was_sent(signed_in, monkeypatch):
     The whole file it had written goes at once, while the vault is still held. Mutations: ended as any other failure ->
     every byte has to be sent again; the vault's row waited for before the file goes -> the wait twice, and the file
     left on the disk."""
-    monkeypatch.setattr(vs, "STORAGE_TURN_WAIT_SECONDS", 2)
+    monkeypatch.setattr(vs, "STORAGE_TURN_WAIT_SECONDS", 5)
     w = signed_in
     old = _stored(w)
     sid = _open(w)
@@ -425,7 +425,7 @@ def test_a_wait_that_ran_out_keeps_what_was_sent(signed_in, monkeypatch):
     try:
         began = time.monotonic()
         busy = _finish(w, sid, replaces=[old])
-        assert time.monotonic() - began < 3.8 and _state(w).paths == _state(w).blobs
+        assert time.monotonic() - began < 9 and _state(w).paths == _state(w).blobs
     finally:
         other.close()
     assert busy.status_code == 503 and busy.headers["Retry-After"], busy

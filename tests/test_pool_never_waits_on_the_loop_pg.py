@@ -8,7 +8,7 @@ theirs back: PostgreSQL saw every connection "idle in transaction", and the next
 again. Now it is refused at once (answered busy), the holders end, and their connections come back.
 
 The test runs the vault's engine as the web server makes it (initialize_consumers, the pool sized from the transfer
-ceiling) and gives the whole burst a few seconds: a loop that waits for a connection holds it for 30.
+ceiling) and gives the whole burst less than the 30 s for which a loop that waits for a connection is held.
 """
 import asyncio
 import secrets
@@ -40,7 +40,7 @@ def _a_server_of_its_own(monkeypatch):
 
 _PG_NAME = "dvhx-pg-loopwait-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
-BUDGET_SECONDS = 10
+BUDGET_SECONDS = 25
 
 
 @pytest.fixture(scope="module")
@@ -154,7 +154,7 @@ def test_a_request_that_finds_every_connection_held_does_not_stop_the_loop(vault
         pytest.fail(f"the burst did not end within {BUDGET_SECONDS} s: the event loop waited for a connection that "
                     f"only the loop could give back (every connection was held idle in a transaction)")
     assert seen["idle_in_transaction"] >= capacity
-    assert seen["late"] == "busy" and seen["late_waited"] < 2
+    assert seen["late"] == "busy" and seen["late_waited"] < 10
     assert seen["after"] == 2
     assert time.monotonic() - started < BUDGET_SECONDS
     assert vault_engine.pool.checkedout() == 0

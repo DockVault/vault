@@ -4655,6 +4655,32 @@ def _host_tool_unit_tests_see_no_running_deployment(_settings_as_the_run_started
 
 
 # ---------------------------------------------------------------------------
+# On a real PostgreSQL, a side that waits for the other is given the time the machine needs.
+# ---------------------------------------------------------------------------
+# A test of tests/*_pg.py holds one of two sides until it sees the other wait for its lock, and lets it go then. For
+# some of these locks the vault waits half a second at most (app/services/sign_in.py WRITE_WAIT_MS), and answers as busy
+# after that. A machine that stood still for so long between the two made the second side busy where the test asks what
+# it does once its turn comes. So that wait is a long one in these files. A test about the short wait itself, or about
+# what is served beside it, asks for the fixture the_short_wait and has the vault's own.
+LONG_ENOUGH_FOR_A_SLOW_MACHINE_MS = 30000
+
+
+@pytest.fixture
+def the_short_wait():
+    """The vault's own short wait for a lock (sign_in.WRITE_WAIT_MS), in milliseconds, as it is: for a test about it."""
+    from app.services import sign_in
+    return sign_in.WRITE_WAIT_MS
+
+
+@pytest.fixture(autouse=True)
+def _a_side_that_waits_is_given_time(_settings_as_the_run_started, request, monkeypatch):
+    sign_in = sys.modules.get("app.services.sign_in")       # never imported: nothing of the test waits by it
+    if (sign_in is not None and request.node.path.name.endswith("_pg.py")
+            and "the_short_wait" not in request.fixturenames):
+        monkeypatch.setattr(sign_in, "WRITE_WAIT_MS", LONG_ENOUGH_FOR_A_SLOW_MACHINE_MS)
+
+
+# ---------------------------------------------------------------------------
 # A test's SQLite database is not forced to the disk at each commit.
 # ---------------------------------------------------------------------------
 # Many unit tests run the app's code on a throwaway SQLite file, and some commit hundreds of times. By

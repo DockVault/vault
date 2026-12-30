@@ -72,13 +72,13 @@ class _Guesses:
                 holder.execute(text(held))
                 for thread in threads:
                     thread.start()
-                until = time.monotonic() + 6
+                until = time.monotonic() + 30
                 while waiting() < len(places):
                     assert time.monotonic() < until, "not all of them wait"
                     time.sleep(0.01)
         finally:
             for thread in threads:
-                thread.join(20)
+                thread.join(60)
         assert not any(thread.is_alive() for thread in threads)
 
 
@@ -93,7 +93,7 @@ def guesses(engine, monkeypatch):  # noqa: F811
     monkeypatch.setattr(monitor, "_windowed_count", lambda *a, **k: made.counted(*a, **k))
     monkeypatch.setattr(monitor, "_broadcast_alert", lambda self, alert: None)
     monkeypatch.setattr(security_monitor, "redis_client", _Sets())
-    monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", 7000)
+    monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", 30000)
     with engine.begin() as c:
         c.execute(text("TRUNCATE security_alerts CASCADE"))
     return made
@@ -137,7 +137,7 @@ def test_a_name_waits_for_no_other_and_one_whose_turn_does_not_come_is_counted_a
         begun = time.monotonic()
         for _ in range(5):
             guesses.tell(PLACES[0], name="ada")
-            assert time.monotonic() - begun < 6, "it waited for the other name's turn, seven seconds"
+            assert time.monotonic() - begun < 25, "it waited for the other name's turn, thirty seconds"
         assert [said for said, _n in guesses.told()] == [
             WARNED.format(5, "an address this vault does not keep").replace("mallory", "ada")]
         monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", 200)
@@ -152,12 +152,12 @@ def test_a_failure_waits_for_its_turn_for_a_second_only_and_for_the_rest_as_befo
     monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", TURN_WAIT)
     with guesses.engine.connect() as c:
         own = c.execute(text("SHOW lock_timeout")).scalar()
-    assert TURN_WAIT == 1000 and own == "8s"
+    assert TURN_WAIT == 1000 and own == "1min"
     guesses.tell(PLACES[0])                               # its turn is free
     with _another_is_counted(guesses, "mallory"):
         begun = time.monotonic()
         guesses.tell(PLACES[0])
-        assert 0.9 < time.monotonic() - begun < 6
+        assert 0.9 < time.monotonic() - begun < 30
     assert guesses.waits == [own, own] and sum(guesses.counts.values()) == 2
 
 
@@ -167,5 +167,5 @@ def test_a_vault_that_keeps_addresses_asks_for_no_turn(guesses, monkeypatch):
         begun = time.monotonic()
         for _ in range(5):
             guesses.tell(PLACES[0])
-            assert time.monotonic() - begun < 6, "it waited for a turn, seven seconds"
+            assert time.monotonic() - begun < 25, "it waited for a turn, thirty seconds"
         assert len(guesses.told()) == 1

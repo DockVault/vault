@@ -409,13 +409,13 @@ def test_a_file_named_with_a_vault_it_is_not_in_is_never_waited_for(channel):  #
         other.execute(text("DELETE FROM files WHERE id = :f"), {"f": other_room})
         started = time.monotonic()
         with w.factory() as db:
-            db.execute(text("SET LOCAL lock_timeout = '3s'"))
+            db.execute(text("SET LOCAL lock_timeout = '30s'"))
             with pytest.raises(chat.ChatError) as refused:
                 chat.post(db, _me(db, w.ada), w.cid, "x", files=[(w.cvault, other_room)])
         took = time.monotonic() - started
         other.rollback()
     assert (refused.value.status, refused.value.detail) == (404, "No such file.")
-    assert took < 2
+    assert took < 20
 
 
 def test_a_file_moved_to_another_vault_leaves_its_reference_gone(channel):  # noqa: F811

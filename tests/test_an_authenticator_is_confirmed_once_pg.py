@@ -136,7 +136,6 @@ def test_one_that_waited_for_the_other_is_shown_nothing_either(w, monkeypatch, w
         turn(db, user_id)
         gate()
     monkeypatch.setattr(api, "_sessions_turn", held)
-    monkeypatch.setattr(api.sign_in, "WRITE_WAIT_MS", 30000)
     first, second = _confirm(w, way), _confirm(w, way)
     first.start()
     assert gate.reached.wait(60), first.outcome

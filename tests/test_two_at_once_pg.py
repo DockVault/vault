@@ -61,7 +61,7 @@ def engine():
     if up.returncode != 0:
         pytest.skip("could not start throwaway postgres: %s" % up.stderr[:200])
     made = create_engine(f"postgresql+psycopg2://postgres:{_PG_PW}@127.0.0.1:{port}/twoatonce", pool_size=12,
-                         connect_args={"options": "-c lock_timeout=8000"})
+                         connect_args={"options": "-c lock_timeout=60000"})     # several, one after another
     try:
         for _ in range(60):
             try:
