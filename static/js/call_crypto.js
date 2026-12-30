@@ -24,7 +24,7 @@
     'use strict';
 
     const VERSION = 1;                                              // of the calls' encryption, said to the vault
-    const WORKER = '/static/js/call_frames.worker.js?h=12b3c6e50505d683';
+    const WORKER = '/static/js/call_frames.worker.js?h=d9421ee048fcd018';
     const WRITTEN_FOR = Object.freeze({ format: 1, messages: 1 });  // of the worker's file
 
     // How often the counts are compared and the worker is asked for a sign of life, and how long its answer may take.

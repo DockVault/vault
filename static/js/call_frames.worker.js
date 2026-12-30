@@ -526,7 +526,7 @@ const CallFrames = (() => {
             const step = async () => {
                 try {
                     if (!run) throw new Refusal('unknown');
-                    if (this.over) throw new Refusal('over');
+                    if (this.over && op !== 'secret') throw new Refusal('over');
                     answer(await run());
                 } catch (e) {
                     answer({ ok: false, why: e instanceof Refusal ? e.message : 'failed' });
@@ -554,6 +554,8 @@ const CallFrames = (() => {
         }
 
         async useSecret({ kind, line: id, me, peer, call, number, list, names }, secret) {
+            // Refused here and not before, so that its bytes are overwritten as those of any other.
+            if (this.over) throw new Refusal('over');
             const direct = kind === 'direct';
             if (!isId(id) || !isName(me)) throw new Refusal('malformed');
             if (direct) {

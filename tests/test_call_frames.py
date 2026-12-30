@@ -790,6 +790,15 @@ def test_the_bytes_of_a_secret_are_overwritten_once_the_keys_are_made():
     assert after[1] == after[3] == after[5] == "00" * 32
 
 
+def test_the_bytes_of_a_secret_that_comes_as_the_call_ends_are_overwritten_too():
+    """One that waits behind another as the call ends is taken no more, and does not stay behind either."""
+    late, after = direct(SECOND, "again"), {"do": "secret-after"}
+    assert run(direct(), tell("end"), late, after)[1:] == [OK, refused("over"), "00" * 32]
+    at_once = {"do": "together", "messages": [step["message"] for step in (direct(), tell("end"), late)]}
+    got = run(at_once, after, {"do": "held", "line": "again"})
+    assert got == [[refused("over"), OK, refused("over")], "00" * 32, None]
+
+
 def test_a_counter_whose_frame_failed_to_seal_is_not_given_again():
     """What a platform did with the bytes before it failed is not known, so the counter is spent."""
     results = run(direct(), sends("mic"), attach("mic"), frames("mic", *SOUND[:3]), broken="encrypt fails once")
