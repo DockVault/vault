@@ -798,6 +798,16 @@ def _release(w, case, *, purge_in=None):
     return _one(w, "SELECT max(purge_after) FROM legal_hold_vaults WHERE case_id = :c", c=case)
 
 
+TIME_FOR_THE_UNDO = timedelta(minutes=10)       # an undo begins before the purge's time, on any machine
+
+
+def _its_time_comes(monkeypatch, after):
+    """The purge's time ``after`` has come: from here on the clock the holds are judged by is past it."""
+    real = legal_holds.utcnow
+    ahead = after - real() + timedelta(seconds=1)
+    monkeypatch.setattr(legal_holds, "utcnow", lambda: real() + ahead)
+
+
 def _purge(w, now=None, record=None):
     return legal_holds.purge(w.factory, now=now, record=record)
 
@@ -946,7 +956,7 @@ def test_a_purge_that_took_the_file_first_leaves_the_undo_too_late(held, monkeyp
     as too late: no hold is restored over a file already purged."""
     w = held
     deck, blob, case = _kept_deck(w)
-    after = _release(w, case, purge_in=timedelta(seconds=3))
+    after = _release(w, case, purge_in=TIME_FOR_THE_UNDO)
     holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
     real = legal_holds._lock_beside
 
@@ -962,7 +972,7 @@ def test_a_purge_that_took_the_file_first_leaves_the_undo_too_late(held, monkeyp
             db.commit()
     undoing = _Run(undo)
     assert at_chats.wait(30) and legal_holds.utcnow() < after
-    time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+    _its_time_comes(monkeypatch, after)
 
     def record(db, n, table):
         holding.set()
@@ -984,7 +994,7 @@ def test_an_undo_that_holds_the_conversations_first_leaves_the_file_to_the_hold_
     step, the hold marker, waits for the undo's commit: the files are decided before it.)"""
     w = held
     deck, blob, case = _kept_deck(w)
-    after = _release(w, case, purge_in=timedelta(seconds=3))
+    after = _release(w, case, purge_in=TIME_FOR_THE_UNDO)
     files_done = threading.Event()
     real = legal_holds._sync_marker
 
@@ -995,7 +1005,7 @@ def test_an_undo_that_holds_the_conversations_first_leaves_the_file_to_the_hold_
     monkeypatch.setattr(legal_holds, "_sync_marker", sync_marker)
     with w.factory() as db:
         _undo(db, w, case)
-        time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+        _its_time_comes(monkeypatch, after)
         purging = _Run(lambda: _purge(w))
         assert files_done.wait(30)
         assert (_kept(w, deck), blob.exists()) == ("deleted", True)
@@ -1061,7 +1071,7 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
     w = held
     terms, blob, case = _out_of_reach(w, how)
     messages = _kept_messages(w)
-    after = _release(w, case, purge_in=timedelta(seconds=3))
+    after = _release(w, case, purge_in=TIME_FOR_THE_UNDO)
     undoer = {}
     armed, at_time, go = threading.Event(), threading.Event(), threading.Event()
     real_chats, real_now = legal_holds._lock_beside, legal_holds.utcnow
@@ -1089,16 +1099,16 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
     undoing = _Run(undo)
     assert at_time.wait(30)
     assert real_now() < after                          # the undo's time is before the purge time
-    time.sleep(max(0.0, (after - real_now()).total_seconds()) + 0.5)
+    _its_time_comes(monkeypatch, after)
     files = _Run(lambda: _purge(w)).done()
-    conversations = _Run(lambda: kc.purge(w.factory, now=real_now())).done()
+    conversations = _Run(lambda: kc.purge(w.factory, now=legal_holds.utcnow())).done()
     # Nothing purged: the file and its bytes kept, the channel's messages kept.
     assert (files, conversations, _kept(w, terms), blob.exists(), _kept_messages(w)) == (
         0, 0, "deleted", True, messages)
     go.set()
     undoing.done()
     assert _standing(w, case) == 1
-    assert (_purge(w), kc.purge(w.factory, now=real_now())) == (0, 0)
+    assert (_purge(w), kc.purge(w.factory, now=legal_holds.utcnow())) == (0, 0)
     assert (_kept(w, terms), blob.exists(), _kept_messages(w)) == ("deleted", True, messages)
 
 
@@ -1113,7 +1123,7 @@ def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_
     purge (the test above)."""
     w = held
     terms, blob, case = _out_of_reach(w, how)
-    after = _release(w, case, purge_in=timedelta(seconds=3))
+    after = _release(w, case, purge_in=TIME_FOR_THE_UNDO)
     holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
     real = legal_holds._lock_beside
 
@@ -1129,7 +1139,7 @@ def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_
             db.commit()
     undoing = _Run(undo)
     assert at_chats.wait(30) and legal_holds.utcnow() < after
-    time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+    _its_time_comes(monkeypatch, after)
 
     def record(db, n, table):
         holding.set()

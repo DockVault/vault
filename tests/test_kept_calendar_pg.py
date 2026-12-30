@@ -1033,7 +1033,7 @@ def _standing(w, case):  # noqa: F811
 def test_an_undo_that_holds_the_records_first_leaves_the_event_to_the_hold_it_restores(w, monkeypatch):  # noqa: F811
     """The undo has the case's records, before the purge time, and has not committed; the purge, once the time has
     come, leaves the event for its next pass, which finds the hold standing again."""
-    case, id_, after = _deleted_and_released(w, timedelta(seconds=3), monkeypatch)
+    case, id_, after = _deleted_and_released(w, timedelta(minutes=10), monkeypatch)     # the undo is before it, always
     locked, go = threading.Event(), threading.Event()
     real = legal_holds._lock_beside
 
@@ -1265,7 +1265,7 @@ def test_a_purge_that_took_the_event_first_leaves_the_undo_too_late(w, monkeypat
     """The purge, its time come, holds the event's records; the undo, waiting for them, reads the time once it has
     them, and is refused as too late: no hold is restored over what was purged."""
     monkeypatch.setattr(case_events, "LOCK_TRIES", 200)
-    case, id_, after = _deleted_and_released(w, timedelta(seconds=1), monkeypatch)
+    case, id_, after = _deleted_and_released(w, timedelta(minutes=10), monkeypatch)     # the undo begins before it
     holding, go = threading.Event(), threading.Event()
 
     def record(db, n, table):
@@ -1278,7 +1278,8 @@ def test_a_purge_that_took_the_event_first_leaves_the_undo_too_late(w, monkeypat
     while not w.count(_WAITING) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert w.count(_WAITING), f"the undo did not wait: {undoing.out}"
-    time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+    real = legal_holds.utcnow                                                           # and its time has come
+    monkeypatch.setattr(legal_holds, "utcnow", lambda: real() + timedelta(minutes=10, seconds=1))
     go.set()
     assert purging.done() == 1
     with pytest.raises(legal_holds.HoldRefused) as refused:

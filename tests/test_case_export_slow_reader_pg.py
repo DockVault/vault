@@ -2,7 +2,7 @@
 asked over ASGI, with files, a conversation and a calendar with its notes (app/api/compliance_router.py,
 fetch_case_export). While the archive waits for its reader, the vault has no connection in use and no transaction open,
 so somebody else is answered though there is only one connection, and the database, which ends a transaction that stands
-open for too long, ends none. The archive is the same to the byte as one that was taken at once.
+open for too long, finds none. The archive is the same to the byte as one that was taken at once.
 
 tests/test_case_export.py and the two beside it cover what is in an archive.
 """
@@ -35,8 +35,6 @@ from app.core import models as m
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
 NAME = "a vault with one connection"
-OPEN_AT_MOST = 0.4                      # seconds a transaction may stand open before the database ends it: ten minutes
-#                                         in the setup files
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -49,9 +47,9 @@ def kept(engine, installed):
 
 @pytest.fixture
 def narrow(engine):
-    """The same database, for a vault that has one connection, and whose transactions may not stand open for long."""
-    made = create_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=2, connect_args={
-        "application_name": NAME, "options": f"-c idle_in_transaction_session_timeout={int(OPEN_AT_MOST * 1000)}"})
+    """The same database, for a vault that has one connection."""
+    made = create_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=2,
+                         connect_args={"application_name": NAME})
     yield made
     made.dispose()
 
@@ -129,19 +127,27 @@ def test_an_export_taken_slowly_holds_no_transaction_and_no_connection(db, engin
     monkeypatch.setattr(ca, "utcnow", lambda: now)              # what an archive says of when it was made
     export = _prepared(db, people, case)
     path = f"/compliance/cases/{case.id}/exports/{export}"
-    waited, seen = [], []
+    waited, seen, ended = [], [], []
 
     def states():
         with engine.connect() as look:
             return [state for (state,) in look.execute(text(
                 "SELECT state FROM pg_stat_activity WHERE application_name = :name"), {"name": NAME})]
 
+    def the_ten_minutes_are_over():
+        """What the database does with the vault's transactions that stand open for as long as the setup files let them
+        (idle_in_transaction_session_timeout): it ends their sessions. Says how many it found."""
+        with engine.begin() as ends:
+            return len(ends.execute(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE "
+                                         "application_name = :name AND state LIKE 'idle in transaction%'"),
+                                    {"name": NAME}).all())
+
     async def slowly(part):
         seen.append((narrow.pool.checkedout(), [s for s in states() if s != "idle"]))
-        if part in (1, 5):                      # longer than the database lets a transaction stand open
+        if part in (1, 5):
             status, listed = await _asks(served, "ada", "/compliance/cases")
             waited.append((status, [c["id"] for c in json.loads(listed)["cases"]] if status == 200 else listed))
-            await asyncio.sleep(OPEN_AT_MOST * 2)
+            ended.append(the_ten_minutes_are_over())
 
     status, at_once = run_coroutine(_asks(served, "uma", path))
     assert status == 200
@@ -151,7 +157,7 @@ def test_an_export_taken_slowly_holds_no_transaction_and_no_connection(db, engin
     status, taken = run_coroutine(_asks(served, "uma", path, slowly))
     assert status == 200 and len(seen) > 10
     assert set(map(str, seen)) == {str((0, []))}
-    assert waited == [(200, [str(case.id)])] * 2
+    assert waited == [(200, [str(case.id)])] * 2 and ended == [0, 0]
     assert taken == at_once
 
     archive = _archive(taken)
