@@ -210,20 +210,34 @@ def owned_vaults_keeping(db, vault_ids, now: Optional[datetime] = None) -> list:
 
 
 def custodian_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[Keeping]:
-    """What keeps the account ``user_id``, or None: a case about the person (its custodian) with a hold that stands,
-    or a released hold whose purge time has not come on a vault whose kept rows still wait for their purge (with
-    the latest of those purge times). Takes the turn of holds and deletions shared first (Postgres only); on
-    Postgres a read that fails is raised, so the delete fails with nothing done."""
+    """What keeps the account ``user_id``, or None: a case about the person (its custodian, their chats or their
+    calendar) with a hold that stands, or a released hold whose purge time has not come on a vault whose kept rows
+    still wait for their purge (with the latest of those purge times). Takes the turn of holds and deletions shared
+    first (Postgres only); on Postgres a read that fails is raised, so the delete fails with nothing done."""
+    from app.core import case_rules
+    return _about(db, user_id, case_rules.WHY_THEIR_ACCOUNT, case_rules.KEEPS_THEIR_ACCOUNT, now)
+
+
+def rooms_of_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[Keeping]:
+    """What keeps the secure rooms ``user_id`` is in, or None: as custodian_keeping, but only of the cases that ask for
+    all their vaults or for their chats. A hold on their calendar alone keeps their account and no room (the same list
+    legal_holds.tie_rooms_of goes by when the hold is placed)."""
+    from app.core import case_rules
+    return _about(db, user_id, case_rules.WHY_THEIR_ROOMS, case_rules.KEEPS_THEIR_ROOMS, now)
+
+
+def _about(db, user_id, whys, kinds, now) -> Optional[Keeping]:
+    """What keeps something of ``user_id``: the cases that concern them for one of ``whys`` or ask for one of ``kinds``
+    of theirs."""
     from app.core import legal_holds
     from app.core.models import ComplianceCasePerson, ComplianceCaseScope
     if _dialect(db) == "postgresql":
         legal_holds.take_turn(db, shared=True)
     uid = uuid.UUID(str(user_id))
     cases = {r[0] for r in db.query(ComplianceCasePerson.case_id)
-             .filter(ComplianceCasePerson.user_id == uid, ComplianceCasePerson.why == "custodian").all()}
+             .filter(ComplianceCasePerson.user_id == uid, ComplianceCasePerson.why.in_(whys)).all()}
     cases |= {r[0] for r in db.query(ComplianceCaseScope.case_id)
-              .filter(ComplianceCaseScope.kind.in_(("custodian", "person_chats", "person_events")),
-                      ComplianceCaseScope.target_id == uid).all()}
+              .filter(ComplianceCaseScope.kind.in_(kinds), ComplianceCaseScope.target_id == uid).all()}
     return _cases_keeping(db, cases, now or _now())
 
 

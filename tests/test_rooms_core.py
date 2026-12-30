@@ -3494,10 +3494,10 @@ def test_a_legal_hold_keeps_a_whole_room(deal, monkeypatch):
         assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)
         assert db.get(m.Room, w.rid).state == R.CLOSED and db.get(m.Vault, vid) is not None
     monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: None)
-    monkeypatch.setattr(hold_refusals, "custodian_keeping",
+    monkeypatch.setattr(hold_refusals, "rooms_of_keeping",
                         lambda db, user_id, now=None: "kept" if user_id == w.eve else None)
     assert R.erase_due(_pass(w, later)).deleted == 0                # someone in it held: kept too
-    monkeypatch.setattr(hold_refusals, "custodian_keeping", lambda db, user_id, now=None: None)
+    monkeypatch.setattr(hold_refusals, "rooms_of_keeping", lambda db, user_id, now=None: None)
     assert R.erase_due(_pass(w, later)).deleted == 1
 
 
@@ -3512,7 +3512,7 @@ def test_a_room_a_hold_keeps_keeps_each_of_its_vaults_and_channels_too(deal, mon
     files, _ = _channel_vault(w, w.rid, w.ada, cid)
     held = hold_refusals.Keeping(standing=[(uuid.uuid4(), "2026-0001")])
     recorded = []
-    monkeypatch.setattr(hold_refusals, "custodian_keeping",
+    monkeypatch.setattr(hold_refusals, "rooms_of_keeping",
                         lambda db, user_id, now=None: held if user_id == w.eve else None)
     monkeypatch.setattr(hold_refusals, "record", lambda db, actor, kind, keeping, **kw: recorded.append(
         (kind, keeping.cases(), kw.get("target") and kw["target"].id)))
@@ -3523,7 +3523,7 @@ def test_a_room_a_hold_keeps_keeps_each_of_its_vaults_and_channels_too(deal, mon
     assert recorded == [(hold_refusals.VAULT, held.standing, w.eve)] * 2
     with w.factory() as db:
         assert all(db.get(m.Vault, v) is not None for v in (papers, files)) and db.get(m.ChatConversation, cid)
-    monkeypatch.setattr(hold_refusals, "custodian_keeping", lambda db, user_id, now=None: None)
+    monkeypatch.setattr(hold_refusals, "rooms_of_keeping", lambda db, user_id, now=None: None)
     with w.factory() as db:
         R.delete_vault(db, _me(db, w.ada), w.rid, papers)
     with w.factory() as db:

@@ -15,7 +15,9 @@ case, as any widening does; narrowing can leave one out.
 
 A legal hold covers the calendars its case names, while it stands: what is changed or deleted in the events they record
 is kept, as the event was until then (`chat-holds-and-export.md`, section 3.1). A hold placed on its own may name a
-calendar too; it reads nothing, and only keeps.
+calendar too; it reads nothing, and only keeps. It keeps the person's account too, and leaves the secure rooms they
+are in as they are, since a calendar has nothing in a room: those are kept with a case that asks for all their vaults
+or for their chats.
 
 The case's dates ("files from", "files to") choose events by when they take place, never by when they were written or
 changed: an event counts when one of its times falls inside, and is then shown whole. The dates are days in UTC, as

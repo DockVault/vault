@@ -1200,7 +1200,7 @@
     }
 
     const PEOPLE_WHY = { named: 'named in the request', owner: 'owns a vault in it, or is an admin of its room',
-        custodian: 'all their vaults, their chats or their calendar are in it' };
+        custodian: 'all their vaults or their chats are in it', calendar: 'their calendar is in it' };
 
     function drawCase(c, holds) {
         const r = root();

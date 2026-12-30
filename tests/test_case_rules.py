@@ -325,6 +325,16 @@ def test_a_person_concerned_for_two_reasons_is_listed_once_with_the_stronger():
     assert r.persons_concerned(out, [A]) == {A: "custodian"}
 
 
+def test_who_is_concerned_by_their_calendar_alone_is_told_from_whom_the_case_is_about():
+    kinds = ("person_events", "person_chats", "custodian")
+    calendar, chats, vaults = ({"kind": kind, "target_id": A} for kind in kinds)
+    assert r.persons_concerned(_resolve([calendar]), [A]) == {A: "calendar"}
+    for beside in (chats, vaults):
+        for asked in ([calendar, beside], [beside, calendar]):
+            assert r.persons_concerned(_resolve(asked), [])[A] == "custodian"
+    assert r.persons_concerned(_resolve([calendar, {"kind": "vault", "target_id": V1}]), []) == {A: "calendar"}
+
+
 def test_an_auditor_who_is_a_person_concerned_is_refused():
     out = _resolve([{"kind": "vault", "target_id": V1}])
     concerned = r.persons_concerned(out, [])

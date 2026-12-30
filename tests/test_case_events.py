@@ -75,7 +75,7 @@ def test_a_calendar_is_asked_for_by_itself_and_the_approval_records_whose_events
     assert _rows(db, "case_requested")[-1].details["calendars"] == 1
     assert "(calendars, 14 days)" in str(told.cases[-1]) and "vault" not in str(told.cases[-1])
     assert _parts(db, case) == {}, "nothing is recorded before the approval"
-    assert {p.user_id: p.why for p in db.query(m.ComplianceCasePerson)} == {people.olga.id: "custodian"}
+    assert {p.user_id: p.why for p in db.query(m.ComplianceCasePerson)} == {people.olga.id: "calendar"}
     _approve(db, case, people.carl)
     assert _parts(db, case) == {(e.id, people.olga.id): [(THEN, None, None)] for e in (hers, both)}
     assert _rows(db, "case_approved")[-1].details["events"] == 2
@@ -142,6 +142,44 @@ def test_the_scope_alone_says_whom_a_calendar_concerns_and_whose_account_is_kept
     assert people.otto.id in case_eligibility.concerned(db, case)
     assert case_eligibility.concerning(db, people.otto.id) == {case.id}
     assert hold_refusals.custodian_keeping(db, people.otto.id).standing
+
+
+@pytest.mark.parametrize("asks, why, rooms", [
+    (("calendar",), "calendar", False), (("chats",), "custodian", True), (("vaults",), "custodian", True),
+    (("calendar", "chats"), "custodian", True), (("calendar", "vaults"), "custodian", True)])
+def test_a_hold_on_a_calendar_alone_keeps_the_account_and_none_of_the_persons_rooms(
+        db, people, monkeypatch, asks, why, rooms):  # noqa: F811
+    """What is tied when the hold is placed and what a room is asked for later say the same, for whoever is in the case
+    by their calendar alone, by their chats, by all their vaults, or by two of these; by the scope alone too, and by
+    the row that names them alone. Mutations: the calendar left in the list of the rooms, on either side, and out of
+    that of the accounts: caught."""
+    room = m.Room(id=uuid.uuid4(), enc_name="x", state="active")
+    db.add(room)
+    db.flush()
+    db.add(m.RoomMember(room_id=room.id, user_id=people.otto.id, room_role="member"))
+    db.commit()
+    kinds = {"calendar": "person_events", "chats": "person_chats", "vaults": "custodian"}
+    case = _ask(db, people.uma, _vaults(people.v1) + [{"kind": kinds[one], "target_id": people.otto.id}
+                                                      for one in asks], hold=True)
+    _approve(db, case, people.carl)
+    assert {p.user_id: p.why for p in db.query(m.ComplianceCasePerson)}[people.otto.id] == why
+    tied = [(r.room_id, r.user_id) for r in db.query(m.ComplianceCaseRoom)]
+    assert tied == ([(room.id, people.otto.id)] if rooms else [])
+
+    def kept():
+        return [bool(ask(db, people.otto.id)) for ask in (hold_refusals.custodian_keeping,
+                                                          hold_refusals.rooms_of_keeping)]
+    assert kept() == [True, rooms]
+    named = db.query(m.ComplianceCasePerson).filter_by(user_id=people.otto.id)
+    scope = db.query(m.ComplianceCaseScope).filter_by(target_id=people.otto.id)
+    named.delete()
+    db.flush()
+    assert kept() == [True, rooms], "by the scope alone"
+    db.rollback()
+    scope.delete()
+    db.flush()
+    assert kept() == [True, rooms], "narrowed: the row that names them alone"
+    db.rollback()
 
 
 # --------------------------------------------------------------------------- narrowing

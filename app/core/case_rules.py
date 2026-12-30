@@ -288,6 +288,11 @@ PERSON_CHATS, ROOM_CHATS = "person_chats", "room_chats"
 CHAT_KINDS = (PERSON_CHATS, ROOM_CHATS)
 # So is a person's calendar, by itself too (app/core/case_events.py).
 PERSON_EVENTS = "person_events"
+# What of a person a hold keeps beside what the case reads. The secure rooms they are in, where the case asks for all
+# their vaults or for their chats: a calendar has nothing in a room, so a case that asks for that alone leaves the rooms
+# as they are. Their account, for each of the three. The one list of both for whoever asks (hold_refusals, legal_holds).
+KEEPS_THEIR_ROOMS = (CUSTODIAN, PERSON_CHATS)
+KEEPS_THEIR_ACCOUNT = KEEPS_THEIR_ROOMS + (PERSON_EVENTS,)
 SCOPE_KINDS = (VAULT, FOLDER, CUSTODIAN, ROOM) + CHAT_KINDS + (PERSON_EVENTS,)
 _NOT_THERE = {VAULT: NO_SUCH_VAULT, FOLDER: NO_SUCH_FOLDER, ROOM: NO_SUCH_ROOM, ROOM_CHATS: NO_SUCH_ROOM}
 
@@ -417,8 +422,12 @@ def resolve_scope(items: Iterable[ScopeItem], *, vault: Callable[[uuid.UUID], Op
     return out
 
 
-# Why someone is concerned, from the strongest: a custodian is the person the case is about.
-WHY_ORDER = ("custodian", "owner", "named")
+# Why someone is concerned, from the strongest: a custodian is the person the case is about, by all their vaults or by
+# their chats; whoever it is about by their calendar alone is told from them, since a hold leaves their rooms alone.
+BY_CALENDAR = "calendar"
+WHY_ORDER = ("custodian", BY_CALENDAR, "owner", "named")
+WHY_THEIR_ROOMS = ("custodian",)
+WHY_THEIR_ACCOUNT = WHY_THEIR_ROOMS + (BY_CALENDAR,)
 
 
 def persons_concerned(resolution: Resolution, named: Iterable[uuid.UUID]) -> Dict[uuid.UUID, str]:
@@ -431,8 +440,10 @@ def persons_concerned(resolution: Resolution, named: Iterable[uuid.UUID]) -> Dic
         if person not in out or WHY_ORDER.index(why) < WHY_ORDER.index(out[person]):
             out[person] = why
 
-    for person in [*resolution.custodians, *resolution.chats_of, *resolution.events_of]:
+    for person in [*resolution.custodians, *resolution.chats_of]:
         add(person, "custodian")
+    for person in resolution.events_of:
+        add(person, BY_CALENDAR)
     for found in resolution.chats_in.values():
         for person in found.admins:
             add(person, "owner")

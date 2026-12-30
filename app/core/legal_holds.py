@@ -568,12 +568,15 @@ def tie_room(db, case, room_id, user_id=None, *, now: Optional[datetime] = None)
 
 
 def tie_rooms_of(db, case, *, now: Optional[datetime] = None) -> None:
-    """At the placement of ``case``'s hold: tie each room it names, and each room someone it is about is in now."""
+    """At the placement of ``case``'s hold: tie each room it names, and each room someone it is about is in now, by all
+    their vaults or by their chats (case_rules.KEEPS_THEIR_ROOMS, as hold_refusals.rooms_of_keeping asks)."""
+    from app.core import case_rules
     from app.core.models import ComplianceCaseScope, RoomMember
     kinds = dict(db.query(ComplianceCaseScope.target_id, ComplianceCaseScope.kind).filter(
-        ComplianceCaseScope.case_id == case.id, ComplianceCaseScope.kind.in_(("room", "custodian", "person_chats"))))
+        ComplianceCaseScope.case_id == case.id,
+        ComplianceCaseScope.kind.in_((case_rules.ROOM,) + case_rules.KEEPS_THEIR_ROOMS)))
     for target, kind in sorted(kinds.items(), key=lambda kv: str(kv[0])):
-        if kind == "room":
+        if kind == case_rules.ROOM:
             tie_room(db, case, target, now=now)
         else:
             for (room_id,) in db.query(RoomMember.room_id).filter(RoomMember.user_id == target).order_by(

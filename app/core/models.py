@@ -4980,13 +4980,14 @@ class ComplianceCaseVault(Base):
 
 
 class ComplianceCasePerson(Base):
-    """A person a case concerns: the owner of a vault in it, a custodian, or someone the auditor named. A
-    person concerned cannot approve, extend or release anything of the case."""
+    """A person a case concerns: the owner of a vault in it, a custodian, whoever's calendar alone it asks for, or
+    someone the auditor named (app/core/case_rules.py WHY_ORDER). A person concerned cannot approve, extend or
+    release anything of the case."""
     __tablename__ = 'compliance_case_people'
 
     case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
     user_id = Column(UUID(as_uuid=True), primary_key=True)
-    why = Column(String(16), nullable=False)             # 'owner' | 'custodian' | 'named'
+    why = Column(String(16), nullable=False)             # 'custodian' | 'calendar' | 'owner' | 'named'
 
     __table_args__ = (Index('idx_compliance_case_person_user', 'user_id'),)
 

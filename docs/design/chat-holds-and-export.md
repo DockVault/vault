@@ -99,20 +99,20 @@ deletes the vault was never told of a case, and the vault is kept as long as the
 Erasing the room is refused as erasing any room a hold keeps. Each refusal an administrator meets is recorded once under
 every case that keeps the room: a case keeping one of its vaults with that vault, a case about someone in the room (its
 custodian) with that person. The daily erasure of rooms past their retention, which asks again the next day, is not
-recorded. Someone held keeps every room they are in, and the rooms they leave while held, for their case, even when the
-case names none of the room: preservation comes first, and what the room holds may bear on the matter. The room is tied
-to the case when the hold is placed or the person joins (`compliance_case_rooms`), and the tie lasts as long as the
-case, whatever a narrowing leaves of its scope; while it stands the room's vaults, those made later too, are held with
-the case's other vaults, so a file deleted from one, one by one, is kept with its bytes. The refusal
-does not say so to the room's admins: they are told only that the room cannot be deleted yet and that the vault's
-administrators can tell them why (section 6). The vault's administrators are told it is a hold, and see the case in their
-own views and in the refusal's record. Its older key versions are
-not retired meanwhile, so the file can still be opened. A file is known by the id it had when it was sent, which a
-message keeps even after the file goes. This keeps the file; it does not widen what the case reads (section 4). A file
-kept this way is purged as the conversation's kept messages are: not while a case that covers the conversation has a
-hold that stands, nor while a released one waits for its purge. A file moved within its vault keeps its id and stays
-reachable; one moved to another vault is a new file, and the message no longer reaches it (the original is kept if a
-hold covers it).
+recorded. Someone whose chats, or all of whose vaults, are held keeps every room they are in, and the rooms they leave
+while held, for their case, even when the case names none of the room: preservation comes first, and what the room holds
+may bear on the matter. A hold on their calendar alone keeps no room, neither when it is placed nor when they join or
+leave one. The room is tied to the case when the hold is placed or the person joins (`compliance_case_rooms`), and the
+tie lasts as long as the case, whatever a narrowing leaves of its scope; while it stands the room's vaults, those made
+later too, are held with the case's other vaults, so a file deleted from one, one by one, is kept with its bytes. The
+refusal does not say so to the room's admins: they are told only that the room cannot be deleted yet and that the
+vault's administrators can tell them why (section 6). The vault's administrators are told it is a hold, and see the case
+in their own views and in the refusal's record. Its older key versions are not retired meanwhile, so the file can still
+be opened. A file is known by the id it had when it was sent, which a message keeps even after the file goes. This keeps
+the file; it does not widen what the case reads (section 4). A file kept this way is purged as the conversation's kept
+messages are: not while a case that covers the conversation has a hold that stands, nor while a released one waits for
+its purge. A file moved within its vault keeps its id and stays reachable; one moved to another vault is a new file, and
+the message no longer reaches it (the original is kept if a hold covers it).
 
 Calls leave one line in the conversation (who called, when, for how long). A group call leaves one when it ends: who
 started it, when it began, how long it went on and how many people took part. The record of the group call itself, and

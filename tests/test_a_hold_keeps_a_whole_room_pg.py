@@ -12,7 +12,8 @@ are taken in turn (the turn of holds and deletions), each order forced:
   * someone held who joins a room or makes one while the hold is being placed waits for the turn of holds before they
     take the turn of who is in which conversation, which the placement takes second: neither ends the other;
   * a file deletion in a room-wide vault that went first and has not committed is waited for by a hold that keeps the
-    room through someone in it: the deletion ends first, and the hold then keeps a later deletion from the vault.
+    room through someone in it: the deletion ends first, and the hold then keeps a later deletion from the vault;
+  * a hold on somebody's calendar alone keeps none of the rooms they are in, leave or join.
 
 Run: `pytest tests/test_a_hold_keeps_a_whole_room_pg.py`.
 """
@@ -228,6 +229,54 @@ def test_a_file_deletion_in_a_rooms_vault_that_went_first_is_waited_for_by_a_hol
     later, _ = _store(w, w.rvault, w.ada, "later.pdf")
     _delete(w, w.ada, later)
     assert _kept(w, later) == "deleted"
+
+
+@pytest.mark.parametrize("step", ["stays", "leaves", "joins"])
+def test_a_hold_on_a_calendar_alone_leaves_the_rooms_of_the_person_as_they_are(held, step):
+    """Eve is in the room, or leaves it, or otto, who is in no room, is added to it, with a hold on their calendar: no
+    vault of the room is under the hold and no room is tied to the case, a file deleted there is not kept, and the
+    room's admin deletes the vault as before. With their chats beside it, all of that is as for the chats alone.
+    Mutation: the rooms ask as the account does: caught in each step."""
+    from app.core import hold_refusals, kept_calendar, legal_holds
+    from test_a_hold_keeps_the_files_its_messages_point_at_pg import WHY
+    w = held
+    with w.factory() as db:
+        kept_calendar.install(db)
+        db.commit()
+    who = w.otto if step == "joins" else w.eve
+
+    def places(**beside):
+        with w.factory() as db:
+            case = legal_holds.place_hold_only(
+                db, _me(db, w.carl), [w.outside], calendars=[{"kind": "person_events", "target_id": str(who)}],
+                **beside, **WHY)
+            db.commit()
+            return case.id
+
+    def moves():
+        if step == "leaves":
+            _leaving(w).done()
+        if step == "joins":
+            with w.factory() as db:
+                R.add_member(db, _me(db, w.ada), w.rid, w.otto)
+
+    def under():
+        return {r for (r,) in _rows(w, "SELECT vault_id FROM legal_hold_vaults WHERE released_at IS NULL")}
+    places()
+    moves()
+    assert under() == {w.outside} and _rows(w, "SELECT room_id FROM compliance_case_rooms") == []
+    fid, _stored = _store(w, w.rvault, w.ada, "plans.pdf")
+    _delete(w, w.ada, fid)
+    assert _live(w, fid) == 0 and _kept(w, fid) is None
+    _deleting(w, "vault").done()
+    assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=w.rvault) == 0 and _blocked(w) == 0
+    with w.factory() as db:
+        assert hold_refusals.custodian_keeping(db, who).standing, "their account is kept all the same"
+        assert hold_refusals.rooms_of_keeping(db, who) is None
+    if step != "leaves":                                             # who left before a hold has no room to keep
+        places(chats=[{"kind": "person_chats", "target_id": str(who)}])
+        assert under() == {w.outside, w.cvault}
+        assert _refused(_deleting(w, "channel")) == (409, R.ROOM_KEPT)
 
 
 def _rows(w, sql, **params):

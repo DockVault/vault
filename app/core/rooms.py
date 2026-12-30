@@ -993,14 +993,14 @@ def remove_member(db, me, room_id, user_id) -> tuple:
 
 
 def _keep_for_their_cases(db, room_id, user_id) -> None:
-    """Someone a hold keeps (hold_refusals.custodian_keeping: a case about them, or about their chats) who leaves
+    """Someone a hold keeps (hold_refusals.rooms_of_keeping: a case about them, or about their chats) who leaves
     the room or is removed from it leaves it kept for those cases (compliance_case_rooms, which
     hold_refusals.room_keeping reads), as while they were in it: going does not end what the hold kept of the room.
     Asked under the room's turn and then the turn of holds and deletions (shared, to the commit): a hold placed at the
     same moment waits, and finds them gone."""
     from app.core import hold_refusals, legal_holds
     from app.core.models import ComplianceCase, ComplianceCaseRoom
-    keeping = hold_refusals.custodian_keeping(db, user_id)
+    keeping = hold_refusals.rooms_of_keeping(db, user_id)
     if keeping is None:
         return
     for case_id, _number in keeping.standing + keeping.waiting:
@@ -1013,12 +1013,12 @@ def _keep_for_their_cases(db, room_id, user_id) -> None:
 def _tie_if_held(db, room_id, user_id) -> None:
     """Someone a hold keeps who joins a room ties it to their cases (legal_holds.tie_room): the room is kept for them
     and its vaults held, as for a room they were in when the hold was placed. Under the turn of holds and deletions,
-    shared (custodian_keeping takes it), to the commit. Asked before the person's seats in the channels are written
+    shared (rooms_of_keeping takes it), to the commit. Asked before the person's seats in the channels are written
     (_sync): a seat takes the turn of who is in which conversation (app/core/kept_chats.py TURN), which a hold's
     placement takes after the turn of holds, so the other order would have the two wait for each other."""
     from app.core import hold_refusals, legal_holds
     from app.core.models import ComplianceCase
-    keeping = hold_refusals.custodian_keeping(db, user_id)
+    keeping = hold_refusals.rooms_of_keeping(db, user_id)
     if keeping is None:
         return
     for case_id, _number in keeping.standing:
@@ -2523,7 +2523,7 @@ def _held(db, room, vaults) -> Optional[str]:
     if hold_refusals.room_keeping(db, room.id) is not None:
         return ROOM_HELD
     for (user_id,) in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id).all():
-        if hold_refusals.custodian_keeping(db, user_id) is not None:
+        if hold_refusals.rooms_of_keeping(db, user_id) is not None:
             return ROOM_HELD
     return None
 
@@ -2551,7 +2551,7 @@ def _erase_refused(db, actor, room, vaults, deleting=None) -> bool:
             found.append((keeping, {"vault_id": first} if first is not None else {}))
         for (user_id,) in (db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id)
                            .order_by(RoomMember.user_id).all()):
-            keeping = hold_refusals.custodian_keeping(db, user_id)
+            keeping = hold_refusals.rooms_of_keeping(db, user_id)
             if keeping is not None:
                 found.append((keeping, {"target": db.get(User, user_id)}))
         seen = set()
