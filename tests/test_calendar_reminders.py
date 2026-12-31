@@ -1904,6 +1904,7 @@ def test_the_page_says_it_and_opens_the_calendar_from_a_notice_of_its_own_accoun
     from test_rooms_page_source import _function
     push, app = ((ROOT / "static/js" / name).read_text(encoding="utf-8") for name in ("push.js", "app.js"))
     script = "function lasts(keptFor, remindersFor) " + _function(push, "lasts") + """
+    function tells(events) """ + _function(push, "tells") + """
     function openPageFromHash() """ + _function(app, "openPageFromHash") + """
     let currentUser, isScopedTemp, sessionAccess = null;
     const window = { Rooms: {}, Calendar: {} }, history = { replaceState: () => { location.hash = ''; } };
@@ -1915,11 +1916,14 @@ def test_the_page_says_it_and_opens_the_calendar_from_a_notice_of_its_own_accoun
     };
     console.log(JSON.stringify([lasts('24 hours', '30 days'), lasts('24 hours', null),
         [open('#calendar'), open('#rooms'), open('#calendar', null), open('#calendar', {}, true),
-         open('#users')], went]));
+         open('#users')], went, tells(true), tells(false)]));
     """
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert done.returncode == 0, done.stderr
-    with_it, without, answers, went = json.loads(done.stdout)
+    with_it, without, answers, went, events, none = json.loads(done.stdout)
+    assert events == none + (" You also get one when someone invites you to an event, and when an event of yours "
+                             "changes or begins soon. It never says which event.")
+    assert "event" not in none and "tells(!!config && !!config.reminders_for)" in push
     assert with_it == without + (" Only reminders of your events reach it for 30 days: they say that something begins "
                                  "soon, and never what.")
     assert answers == [[True, ""], [True, ""], [False, ""], [False, ""], [False, "#users"]]
