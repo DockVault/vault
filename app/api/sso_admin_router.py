@@ -108,8 +108,9 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool, re
     client_ip = api.get_client_ip(request)
     row = _request_or_404(db, request_id)
     # The account's name for the records, so a search of the Activity page by it finds them; read now, as a
-    # value, so no commit below makes the row read again for it.
-    target_name = db.query(User.username).filter(User.id == row.user_id).scalar()
+    # value, so no commit below makes the row read again for it. Its id as well: the account may be gone by then.
+    user_id = row.user_id
+    target_name = db.query(User.username).filter(User.id == user_id).scalar()
     refusal = sso_groups.decision_refusal if approve else sso_groups.denial_refusal
     conflict = refusal(db, row, current_user)
     if conflict is not None:
@@ -129,6 +130,12 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool, re
                     _no_place(db, current_user, client_ip, row, target_name)
                 raise
     _step_up(db, current_user, request)       # may commit (a receipt is used once)
+    if approve:
+        # The account's turn before the request's row (app/services/sign_in.py, "The order of the locks"): a deletion of
+        # the account holds the turn and goes on to the request. Then the account as it stands, so that one made an
+        # administrator, disabled or locked meanwhile is judged so. Deleted, its request went with it: 404 below.
+        api._sessions_turn(db, user_id)
+        db.query(User).populate_existing().filter(User.id == user_id).first()
     row = _request_or_404(db, request_id, lock=True)
     if refusal(db, row, current_user) is not None:
         raise HTTPException(status_code=409, detail={"reason": "changed", "message": "The request changed meanwhile; look again."})

@@ -23,7 +23,8 @@ set_bare_api_env()
 from _async_run import run_coroutine  # noqa: E402
 from test_host_compliance import _case, _user  # noqa: E402
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # noqa: E402,F401
-from app.api import api_server as api, compliance_router, ecc_router, user_management_api as um  # noqa: E402
+from app.api import api_server as api, compliance_router, ecc_router, sso_admin_router  # noqa: E402
+from app.api import user_management_api as um  # noqa: E402
 from app.config.effective import set_brand_overrides  # noqa: E402
 from app.core import admin_grants, auditor_rights, host_compliance, models as m, rooms, settings_store  # noqa: E402
 from app.core import credential_changes as cc, password_origin, sign_in_lockout  # noqa: E402
@@ -540,6 +541,37 @@ def promoting(sessions, monkeypatch):
             return (password_origin.nobody_knows(user) and password_origin.is_set_by_other(user),
                     sorted(key for row in rows for key in row.details if key.endswith("_at")))
     return SimpleNamespace(now=now, taken=taken)
+
+
+@pytest.mark.parametrize("meanwhile, answer", [
+    ("UPDATE users SET role = 'ADMIN'", 409), ("UPDATE users SET is_active = false", 409),
+    ("UPDATE users SET is_locked = true", 409), ("DELETE FROM users", 404)],
+    ids=["made one by another", "disabled", "locked", "deleted"])
+def test_an_approval_judges_the_account_as_it_stands_by_then(sessions, engine, promoting, monkeypatch,  # noqa: F811
+                                                             meanwhile, answer):
+    """The approval of a provider's request waits for the account's turn. Mutations: the turn taken after the request's
+    row: the deletion and the approval wait for each other, and the database ends one; the account not read again."""
+    monkeypatch.setattr(sso_admin_router, "_step_up", lambda *a: None)
+    monkeypatch.setattr(sso_groups, "approver_refusal", lambda *a, **k: None)
+    who, by, asked = _person(sessions), _person(sessions, m.RoleEnum.ADMIN), uuid.uuid4()
+    with sessions() as db:
+        provider = m.SsoProvider(id=uuid.uuid4(), kind="oidc", name="P" + secrets.token_hex(4), state="enabled",
+                                 policy={"sso_admin_mapping": True})
+        db.add(provider)
+        db.flush()
+        db.add(m.SsoGroupMapping(provider_id=provider.id, provider_group="admins", role="admin"))
+        db.add(m.SsoAdminRequest(id=asked, user_id=who, provider_id=provider.id, provider_group="admins",
+                                 expires_at=datetime.utcnow() + timedelta(days=7)))
+        db.commit()
+
+    async def approve(db):
+        return sso_admin_router._decide(db, str(asked), db.get(m.User, by), _request(), approve=True)["request"]["state"]
+    said = _at_once(sessions, engine, _turn_of(who), approve,
+                    then=lambda on: on.execute(text(f"{meanwhile} WHERE id = '{who}'")))
+    with sessions() as db:
+        assert said == [answer] and db.query(m.AdminGrant).filter_by(user_id=who).count() == 0
+        assert [r.state for r in db.query(m.SsoAdminRequest).filter_by(id=asked)] == (["held"] if answer == 409 else [])
+        assert db.query(m.AuditLog).filter_by(action="password_reset_at_promotion", resource_id=str(who)).count() == 0
 
 
 @pytest.mark.parametrize("route", ["PATCH", "PUT"])
