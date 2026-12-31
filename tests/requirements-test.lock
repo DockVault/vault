@@ -224,6 +224,8 @@ typing-inspection==0.4.5
     #   fastapi
     #   pydantic
     #   pydantic-settings
+tzdata==2026.6 ; sys_platform == "win32"
+    # via -r tests/requirements-test.txt
 urllib3==2.8.0
     # via requests
 uvicorn==0.56.0

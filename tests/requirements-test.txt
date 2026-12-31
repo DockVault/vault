@@ -63,6 +63,9 @@ pytest-timeout>=2.4.0
 # serial command still works: without -n the tests run in one process, as before.
 pytest-xdist>=3.9.0
 websocket-client>=1.9.0
+# The calendar counts in time zones. Linux and the vault's image bring the list of them; Windows has none that Python
+# reads, so its lane takes the one Python's own documentation names.
+tzdata>=2026.6 ; sys_platform == "win32"
 # Runs the scripts the vault hands to Redis offline, in the language Redis runs them in (Lua 5.1): tests/_lua_redis.py.
 # Pinned exactly: it decides what those tests read.
 lupa==2.8
