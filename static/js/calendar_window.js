@@ -98,9 +98,12 @@
     };
     const UNSET = 'You cannot read this yet. Choose your passphrase first, then the organiser can let you.';
     // What it means for whoever reads it. The code is below, for those who want to compare.
-    const notSure = (who, has = true) => `It is not certain that this event comes from ${who}. `
-        + (has ? 'This happens when somebody has set up their passphrase anew. ' : '')
-        + 'Ask them whether it is theirs before you rely on it.';
+    const GONE = 'a deleted account';
+    const notSure = (who, has = true) => (who === GONE
+        ? 'The account of whoever made this event is gone, so nothing here can show that it is from them.'
+        : `It is not certain that this event comes from ${who}. `
+            + (has ? 'This happens when somebody has set up their passphrase anew. ' : '')
+            + 'Ask them whether it is theirs before you rely on it.');
     const OWN_KEY = ['This cannot be opened here: it was saved before you set up your passphrase anew.',
         'Look on your other devices first. Where it still opens, copy what it says. If it opens nowhere, write it '
         + 'anew: what was in it is lost then.'];
@@ -456,7 +459,7 @@
             }
             // Whoever the vault lists without a name has an account: it only does not show their name to this person.
             const hidden = new Set();
-            const nameOf = (id, other = hidden.has(id) ? words().unnamed(id) : 'a deleted account') =>
+            const nameOf = (id, other = hidden.has(id) ? words().unnamed(id) : GONE) =>
                 names.get(id) || other;
             const personOf = (id) => ({ id, name: names.get(id) || null, photo: photos.get(id) });  // of one it lists
             const meet = ({ id, name, photo }) => {

@@ -668,6 +668,19 @@ def test_people_whose_accounts_are_gone_are_counted_and_the_line_about_it_has_ro
     assert line.evaluate("(one) => one.getBoundingClientRect().height") < 40, "one line of it, not one word a line"
 
 
+def test_nobody_is_sent_to_ask_an_organiser_whose_account_is_gone(win, people):
+    """An event read for the first time after that. Mutation: the sentence for an organiser who can be asked."""
+    from app.core import models as m
+    id_ = people.save("ada", people.new("ada", "bob"))
+    with people.w.factory() as db:
+        calendar_gone.person_leaves(db, people.w.ada)
+        db.delete(db.get(m.User, people.w.ada))
+        db.commit()
+    win.open("bob", id_)
+    win.says("The account of whoever made this event is gone, so nothing here can show that it is from them.")
+    expect(win.box.locator(".modal-body")).not_to_contain_text("Ask them")
+
+
 def test_what_is_being_typed_stays_when_the_event_changes(win, people):
     """With the cursor in it, and what the answer is for. Mutations: the note is not taken along, the focus goes to the
     buttons: each caught."""
