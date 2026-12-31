@@ -472,7 +472,7 @@ def test_the_agenda_leaves_empty_days_out_but_not_today(opened):
         "Nothing planned until 9 February", "Tuesday 9 February"]       # and nothing after a day with something
     page.get_by_role("button", name="Show more, after 9 February").click()
     assert page.locator(".cal-agenda > :is(h3, p)").all_inner_texts() == [
-        "Wednesday 10 February", "Nothing more planned."]
+        "Wednesday 10 February", "Nothing more planned up to 2 March."]
 
 
 RING = """() => { const n = document.activeElement; const look = getComputedStyle(n.matches('.cal-scroll')

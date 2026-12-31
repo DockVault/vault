@@ -783,10 +783,10 @@
             const card = el('div', 'cal-card cal-agenda');
             const until = dayText(list[list.length - 1], { day: 'numeric', month: 'long' });
             // Today is always there, also when it is empty; of the other days those with something. The days between
-            // are one line, which says until when nothing is planned, and at the end that nothing more is.
+            // are one line, which says until when nothing is planned, and at the end up to which day it looked.
             let free = false;
             const gap = (to) => {
-                const says = to ? `Nothing planned until ${to}` : 'Nothing more planned.';
+                const says = to ? `Nothing planned until ${to}` : `Nothing more planned up to ${until}.`;
                 if (free) card.append(el('p', 'cal-nothing', says));
                 free = false;
             };
