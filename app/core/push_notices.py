@@ -1011,6 +1011,7 @@ class _Plan(NamedTuple):
     ttl: int
     urgency: str
     allowances: dict = {}        # person -> the key their notice took (_allowance), given back if none was sent
+    told: frozenset = frozenset()       # of a reminder: who has it on another device already
 
 
 def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
@@ -1077,10 +1078,11 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
         # What another process or a later look has taken up is theirs to send.
         job = job._replace(about=tuple(calendar_reminders.still_unsent(db, job.about, job.written)))
     wanted = _still_told(db, job)
-    devices = _devices(db, wanted, now, second_factor_only=False, reminder=reminder)
+    devices, have = _devices(db, wanted, now, second_factor_only=False, reminder=reminder), set()
     if reminder:
         # Not to a device that has got it.
-        devices = [one for one in devices if not _has_them(job, str(one[0].user_id), one[0].id)]
+        have = {one[0].id: str(one[0].user_id) for one in devices if _has_them(job, str(one[0].user_id), one[0].id)}
+        devices, have = [one for one in devices if one[0].id not in have], set(have.values())
     told = {uid for uid in sorted({str(d.user_id) for d, _alive in devices}) if due(job, uid)}
     allowances = {uid: _allowance(job, uid)[0] for uid in told if _allowance(job, uid) is not None}
     try:
@@ -1109,7 +1111,7 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
         # on: the next look offers it again to the pages they have then.
         waits = {uid for uid in wanted if ttl > 0 and (uid in told or not _has_them(job, uid))}
         calendar_reminders.forget(db, [one for one in job.about if one[0] not in waits], job.written)
-    return _Plan(sends, ttl, urgency, allowances) if sends and ttl > 0 else None
+    return _Plan(sends, ttl, urgency, allowances, frozenset(have)) if sends and ttl > 0 else None
 
 
 def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict, now: datetime) -> Optional[_Plan]:
@@ -1202,10 +1204,10 @@ def _ours_to_send(job: Job, uid: str) -> bool:
 
 class _Reminders:
     """The reminders of one job on their way: each device by itself (ask), when its turn has come (_Lines). ``read``:
-    when its devices were read (_monotonic)."""
+    when its devices were read (_monotonic). ``told``: who has theirs on another device already."""
 
-    def __init__(self, job: Job, sends: list, read: float):
-        self.job, self.read, self.since = job, read, 0
+    def __init__(self, job: Job, sends: list, read: float, told=()):
+        self.job, self.read, self.since, self.told = job, read, 0, set(told)
         self.alive = {item.device_id: True for item in sends}      # as planned; later as in _still_reachable
         self.devices = list(self.alive)
         self.about: dict = {}                  # person -> what the job has for them
@@ -1260,6 +1262,7 @@ class _Reminders:
         does that say that the person has heard it."""
         host, endpoint, got = item.host, item.subscription.endpoint, outcome == web_push.SENT
         if got:
+            self.told.add(item.user_id)
             _taken(host, endpoint)
         elif outcome == web_push.FAILED:
             _did_not_take(endpoint)
@@ -1309,8 +1312,10 @@ class _Lines(queue.Queue):
     then, but before those who have five minutes more, as it may work again. One thread is kept for the others while any
     of them waits: many such devices would hold them all until their events are over. Of those who are alike in that,
     somebody at the push service with the fewest requests on their way, so that one that is away holds up nobody at
-    another; then whose failure is the longest ago; then in an order that is another at each look. So everybody's turn
-    comes, and nobody is left out for what somebody else's device did. Of one person's devices one is asked at a time.
+    another; then who has not got theirs on any device yet, so that a slow push service tells everybody once before it
+    tells anybody twice; then whose failure is the longest ago; then in an order that is another at each look. So
+    everybody's turn comes, and nobody is left out for what somebody else's device did. Of one person's devices one is
+    asked at a time.
 
     Whose turn has not come by the next look is offered anew by that one, in the words that are right by then, and
     comes before those whose event is as soon and who had theirs. A job is planned before the next device is asked. All
@@ -1334,10 +1339,10 @@ class _Lines(queue.Queue):
         enough = sum(failed(one) is not None for one in self.asked) >= FAILED_AT_ONCE
 
         def place(one):
-            when, until = failed(one), one.of.job.until
+            when, until, again = failed(one), one.of.job.until, one.item.user_id in one.of.told
             if when is None:
-                return False, until, on_way[one.item.host], 0.0, one.mixed
-            return enough, until + FAILED_COMES_LATER, on_way[one.item.host], when, one.mixed
+                return False, until, on_way[one.item.host], again, 0.0, one.mixed
+            return enough, until + FAILED_COMES_LATER, on_way[one.item.host], again, when, one.mixed
         return min(self._free(), key=place)
 
     def _free(self) -> list:
@@ -1400,7 +1405,7 @@ class _Lines(queue.Queue):
         if new:
             self._say(late)
         if plan is not None:
-            of, mixed = _Reminders(job, plan.sends, read), {}
+            of, mixed = _Reminders(job, plan.sends, read, plan.told), {}
             for item in plan.sends:
                 self.put(_Turn(item, of, mixed.setdefault(item.user_id, random.random())))
 

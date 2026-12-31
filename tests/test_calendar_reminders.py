@@ -1128,11 +1128,11 @@ def test_a_push_service_that_works_does_not_wait_for_many_that_are_away(told, mo
     assert max(times[0] for times in heard.values()) < 2 * 60
 
 
-def _waits(lane, who, host, mixed, sooner=0, **of):
+def _waits(lane, who, host, mixed, sooner=0, told=(), **of):
     """``who`` has a device at ``host`` that waits for its turn. ``sooner``: their event begins so many minutes before
     the others'."""
     item = pn._Send(who, f"{who}'s", host, wp.Subscription(f"https://{host}/{who}", "", ""), b"", None)
-    lane.put(pn._Turn(item, SimpleNamespace(job=SimpleNamespace(until=-60 * sooner), **of), mixed))
+    lane.put(pn._Turn(item, SimpleNamespace(job=SimpleNamespace(until=-60 * sooner), told=told, **of), mixed))
 
 
 @pytest.mark.parametrize("sooner, failed, order", [
@@ -1171,6 +1171,27 @@ def test_of_one_persons_devices_one_is_asked_at_a_time(told):
         lane.get_nowait()
     lane.take_up(ada)
     assert asked == ["ada"] and lane.get_nowait().item.host == "two"
+
+
+def test_everybody_is_told_once_before_anybody_is_told_twice(told):
+    """At a push service so slow that a look does not come to all of them, and at the look after it. Mutations: a
+    person's second device has the place of the first; what an earlier look told is not known: each caught."""
+    ids, _phones = _people_with_a_phone(told, lambda n: False, 12)
+    for who in ids:
+        _phone(told, who)
+    lane, heard = pn._Lines(), []
+
+    def look(minutes, turns):
+        told.look(before(minutes))
+        lane.take_up(told.jobs.pop(), now=told.now)
+        for _ in range(turns):
+            turn = lane.get_nowait()
+            assert lane.take_up(turn, now=told.now, send=lambda *a, **k: wp.SENT) == wp.SENT
+            heard.append(turn.item.user_id)
+    look(10, 6)
+    assert len(set(heard)) == 6
+    look(9, 18)
+    assert len(set(heard[:12])) == 12 and len(heard) == 24 and not lane.turns
 
 
 def test_the_order_is_another_one_at_each_look(told):
