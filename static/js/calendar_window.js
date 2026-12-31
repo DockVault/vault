@@ -1321,12 +1321,14 @@
                     }
                     await desk.leave(event.id);
                     W.left();
+                    let there = false;                  // again: only the reading failed
                     saved(event.id);
                     W.show({
                         title: (sheet.words && sheet.words.title) || 'Event',
                         box: el('div', 'cal-ask', line('You left this event.')),
                         foot: [...(forGood ? [] : [button('btn btn-secondary', () => W.run(async () => {
-                            await desk.comeBack(event.id);
+                            if (!there) await desk.comeBack(event.id);
+                            there = true;
                             saved(event.id);
                             await reload(W, event.id, at);
                         }), 'Come back')]), button('btn btn-primary', () => W.close(), 'Close')],

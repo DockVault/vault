@@ -436,6 +436,13 @@ def test_the_keys_page_says_what_is_left_once_the_work_ended(did):
     assert got["closed"] is True
 
 
+def test_a_press_on_the_keys_page_is_not_offered_again_before_it_is_done(did):
+    """Mutation: the end of the work behind it draws the page anew whatever is going on there: caught."""
+    got = did["a_press_on_the_keys_page_is_not_offered_again_before_it_is_done"]
+    assert got["seen"] == [False, False, False]
+    assert got["after"].startswith("Administrators can read your notes.")
+
+
 def test_an_older_version_is_never_made_readable(did):
     got = did["an_older_version_is_never_made_readable"]
     assert got["sealed"] is True and got["said"][0][0] == "warning"

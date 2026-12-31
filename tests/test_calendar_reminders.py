@@ -1922,7 +1922,7 @@ def test_the_page_says_it_and_opens_the_calendar_from_a_notice_of_its_own_accoun
     assert done.returncode == 0, done.stderr
     with_it, without, answers, went, events, none = json.loads(done.stdout)
     assert events == none + (" You also get one when someone invites you to an event, and when an event of yours "
-                             "changes or begins soon. It never says which event.")
+                             "gets another time, is cancelled or begins soon. It never says which event.")
     assert "event" not in none and "tells(!!config && !!config.reminders_for)" in push
     assert with_it == without + (" Only reminders of your events reach it for 30 days: they say that something begins "
                                  "soon, and never what.")

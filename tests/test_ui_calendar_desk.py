@@ -554,6 +554,39 @@ def test_a_suggestion_that_was_taken_is_no_contradiction_to_who_cannot_read_the_
     assert (note["text"], note["answer"], note["differs"]) == ("Rather on Tuesday", word, word != "yes")
 
 
+def test_a_time_that_nobody_suggested_was_not_taken(people):  # noqa: F811
+    """The vault says that bob comes, because the time he suggested was taken. He suggested none, which his own note
+    says also where he cannot read the event. Mutation: nothing is compared there: caught."""
+    bob, no_key = people.id["bob"], "desk.save(a, { fewer: true, keys: { [b]: null } })"
+    taken = {"answer": "yes", "suggestion": "taken", "revision": 2}
+
+    def lie(answer):
+        for one in answer.get("notes", []) if isinstance(answer, dict) else []:
+            one.update(taken)
+        return _shown(people, **taken)(answer)
+    id_ = people.run("ada", no_key, people.new("ada", "bob", readers="server", when=[MONDAY]), bob)["id"]
+    _says(people, id_, answer="no", text="I cannot come")
+    people.run("ada", no_key, people.draft("ada", id_, readers="nobody"), bob)
+    assert people.read("bob", id_)["why"] == "no_key"
+    people.change = lie
+    [note] = people.run("bob", NOTES, id_)
+    assert (note["text"], note["answer"], note["differs"]) == ("I cannot come", "yes", True)
+
+
+def test_a_yes_to_the_series_is_no_contradiction_to_who_cannot_read_the_event_made_of_it(people):  # noqa: F811
+    """Mutation: whether it went along is asked of an event that cannot be read: caught."""
+    bob, no_key = people.id["bob"], "{ fewer: true, keys: { [b]: null } }"
+    id_ = people.run("ada", f"desk.save(a, {no_key})", people.new("ada", "bob", readers="server", when=[WEEKLY]),
+                     bob)["id"]
+    _says(people, id_, text="Every week is fine")
+    draft = people.new("ada", "bob", readers="nobody", when=[{**MONDAY, "day": "2027-03-08"}])
+    people.run("ada", "desk.readOne(a[0]).then((s) => desk.save({ ...a[1], series: { sheet: s, start: a[2] } }, "
+                      f"{no_key}))", [id_, draft, NINE + WEEK], bob)
+    assert people.read("bob", draft["id"])["why"] == "no_key"
+    [note] = people.run("bob", NOTES, draft["id"])
+    assert (note["text"], note["answer"], note["differs"]) == ("Every week is fine", "yes", False)
+
+
 def test_of_which_series_an_event_is_stands_in_its_text(people):  # noqa: F811
     """The vault says that the event stands for a time of another series, whose yes it plants there, and the organiser
     saves the event. Mutations: the note is opened as one of the series the vault names; a save seals what the vault

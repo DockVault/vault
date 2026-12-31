@@ -1029,13 +1029,15 @@
                 // can have been taken in the series itself, which asked everybody anew with that.
                 const before = Boolean(along && its && its.along) && words.revision <= its.along[1];
                 const went = before && words.revision >= its.along[0];
-                // Whoever cannot read the event any more has nothing to hold the time that was taken against.
+                // Whoever cannot read the event any more has nothing to hold the time that was taken against: only that
+                // they suggested one.
                 const agrees_ = taken ? word === 'yes' && (along ? before || !its : words.revision < note.revision)
-                        && (!its || (Boolean(only) && same(only.slice(0, 2), words.proposes)))
+                        && (its ? Boolean(only) && same(only.slice(0, 2), words.proposes) : Boolean(words.proposes))
                     : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
                             // Once everybody was asked anew, none that went along counts.
-                            : !counts || (went && its.asked === 1 && Boolean(only) && only[0] === event.replaces));
+                            : !counts || !its
+                                || (went && its.asked === 1 && Boolean(only) && only[0] === event.replaces));
                 const isShown = same([shown.answer, shown.revision, shown.suggestion || null],
                     [word, note.revision, note.suggestion || null]);
                 const differs = !isShown || !agrees_ || !about || other || copies !== MARK[note.readers];

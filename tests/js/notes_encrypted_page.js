@@ -1343,6 +1343,27 @@ const SCENARIOS = {
         return { before, after, closed: box.textContent === after };
     },
 
+    // They change their mind while their notes are still being encrypted, which ends that work at once.
+    async a_press_on_the_keys_page_is_not_offered_again_before_it_is_done() {
+        for (const title of ['one', 'two', 'three']) await elsewhere(title, 'x');
+        await loadNotes();
+        const box = await keyPage();
+        t.answers['Let administrators read your notes?'] = true;
+        const seen = [];
+        t.slow = async (method) => {
+            if (method !== 'PATCH') return;
+            if (!seen.length) P.tookOver();
+            await rest();
+            seen.push(box.querySelectorAll('button').some((b) => !b.disabled));
+        };
+        button(box, 'Let administrators read my notes').click();
+        await until(() => seen.length === 3);
+        await until(() => box.textContent.startsWith('Administrators can read your notes.'));
+        const after = box.textContent;
+        box.remove();
+        return { seen, after };
+    },
+
     async an_older_version_is_never_made_readable() {
         const id = await elsewhere('one', 'first');
         const first = server.notes.get(id);

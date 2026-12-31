@@ -570,8 +570,8 @@
     function tells(events) {
         return 'A notice on this device when someone calls you or writes to you while you are not using the vault. It '
             + 'says who it was, never what was written. A notice of a secure room names nothing.' + (events
-            ? ' You also get one when someone invites you to an event, and when an event of yours changes or begins '
-              + 'soon. It never says which event.' : '');
+            ? ' You also get one when someone invites you to an event, and when an event of yours gets another time, '
+              + 'is cancelled or begins soon. It never says which event.' : '');
     }
 
     // How long a device gets notices: up to its sign-in's renewal limit, which the server words (``kept_for``), and

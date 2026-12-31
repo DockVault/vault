@@ -945,10 +945,12 @@ const NotesPage = (() => {
         renderNotes();
     }
 
-    // That work ended, whatever came of it: the key's page, where it is open, says how many are left.
+    // That work ended, whatever came of it: the key's page, where it is open, says how many are left. Not while a press
+    // there is still at work, which draws it anew at its end: its buttons would be there again before that.
     function tookOver() {
         if (state.notes) sayState();
-        if (choiceIn) redrawChoice(choiceIn).catch(() => {});
+        const atWork = choiceIn && [...choiceIn.querySelectorAll('button')].some((button) => button.disabled);
+        if (choiceIn && !atWork) redrawChoice(choiceIn).catch(() => {});
     }
 
     // ---- the encryption key's page ----------------------------------------------------------------------------

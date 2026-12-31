@@ -1840,6 +1840,58 @@ def test_somebody_who_left_is_named_and_can_come_back_until_the_window_closes(wi
     win.says("Can come back")
 
 
+def test_who_came_back_and_could_not_read_it_is_not_told_that_they_cannot_come_back(win, people):
+    """They are in it again, and only the reading failed. Mutation: the next press comes back once more, which the vault
+    refuses: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.press("Leave this event")
+    win.press("Leave")
+    win.says("You left this event.")
+    ask, fails = people.w.ask, [True]
+
+    def busy(who, method, path, body=None):
+        if path == "/calendar/read" and fails:
+            fails.clear()
+            return 503, {"detail": "The vault is busy."}
+        return ask(who, method, path, body)
+    people.w.ask = busy
+    win.press("Come back")
+    win.says("The vault is busy.")
+    win.press("Come back")
+    expect(win.box.get_by_role("button", name="Leave this event")).to_be_visible()
+
+
+def test_the_window_goes_on_hearing_of_the_event_unless_they_have_left(win, people):
+    """Leaving is refused, and later they leave and come back. Mutations: the window forgets the event before the vault
+    has answered; it stays deaf after they came back: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.press("Leave this event")
+    ask, fails = people.w.ask, [True]
+
+    def busy(who, method, path, body=None):
+        if "leave" in path and fails:
+            fails.clear()
+            return 503, {"detail": "The vault is busy."}
+        return ask(who, method, path, body)
+    people.w.ask = busy
+    win.press("Leave")
+    win.says("The vault is busy.")
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    win.hears()
+    win.press("Stay")
+    win.title("Dinner")
+    win.press("Leave this event")
+    win.press("Leave")
+    win.says("You left this event.")
+    win.press("Come back")
+    expect(win.box.get_by_role("button", name="Leave this event")).to_be_visible()
+    people.save("ada", people.draft("ada", id_, title="Supper"))
+    win.hears()
+    win.title("Supper")
+
+
 @pytest.mark.parametrize("wide", [320, 390, 600])
 def test_the_hour_of_another_time_has_room_on_a_phone(win, people, wide):
     """With a clock of twelve hours it is "10:00 AM" and a button. Mutation: only what the day leaves it: caught."""
