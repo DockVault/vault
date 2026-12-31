@@ -1840,6 +1840,46 @@ def test_somebody_who_left_is_named_and_can_come_back_until_the_window_closes(wi
     win.says("Can come back")
 
 
+@pytest.mark.parametrize("wide", [320, 390, 600])
+def test_the_hour_of_another_time_has_room_on_a_phone(win, people, wide):
+    """With a clock of twelve hours it is "10:00 AM" and a button. Mutation: only what the day leaves it: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.page.set_viewport_size({"width": wide, "height": 800})
+    win.open("bob", id_)
+    win.press("Another time")
+    day, hour = (win.box.get_by_label(name, exact=True).bounding_box() for name in ("Day", "From"))
+    assert hour["width"] >= 130
+    assert max(one["x"] + one["width"] for one in (day, hour)) <= wide
+
+
+@pytest.mark.parametrize("all_of_them", [False, True])
+def test_who_has_left_reads_so_also_when_the_page_hears_of_it(win, people, all_of_them):
+    """The page hears of the change at once, while the vault still answers and after it. Mutations: the window looks for
+    the event it has left, and says that it is not there any more in the place of the way back; it looks for no event
+    at all, and breaks: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    errors = []
+    win.page.on("pageerror", lambda error: errors.append(str(error)))
+    win.press("Leave this event")
+    if all_of_them:
+        win.box.get_by_label("Also remove all other events from ada").check()
+    win.page.evaluate("""() => {
+        const leave = window.made.modal.querySelector('.modal-footer .btn-danger');
+        leave.click();
+        window.made.heard();
+    }""")
+    said = "You left 1 event." if all_of_them else "You left this event."
+    win.says(said)
+    win.hears()
+    win.page.wait_for_timeout(300)
+    win.says(said)
+    if not all_of_them:
+        win.press("Come back")
+        win.title("Lunch")
+    assert errors == []
+
+
 def test_an_event_of_a_deleted_account_is_left_for_good_and_says_so(win, people):
     """Nobody can let them in again, and it is in no list of the settings. Mutations: the sentence promises a way back,
     the button stands there and is refused: each caught."""

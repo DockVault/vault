@@ -490,7 +490,7 @@
                 heard = true;
                 if (busy || reading || closed) return;
                 reading = true;
-                while (heard && !busy && !closed) {
+                while (heard && current && !busy && !closed) {
                     heard = false;
                     const was = current;
                     const next = await desk.readOne(was.event.id).catch((error) => (error.why === 'gone' ? null : was));
@@ -549,7 +549,7 @@
                 }, () => next.focus || next.foot[0]);
             }
             return { made, go, show, back, close, run, ask, nameOf, personOf, learn, meet, names, photos, swap, holding,
-                away, again, sheet: () => current, say, rest, rested, unfolded,
+                away, again, sheet: () => current, left: () => { current = null; }, say, rest, rested, unfolded,
                 news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
@@ -1310,6 +1310,7 @@
                     button('btn btn-danger', () => W.run(async () => {
                     if (all.checked) {
                         const count = await desk.leaveAll(event.organiser);
+                        W.left();                       // it is gone, as this window says itself
                         saved(event.id);
                         W.show({
                             title: 'Removed',
@@ -1319,6 +1320,7 @@
                         return;
                     }
                     await desk.leave(event.id);
+                    W.left();
                     saved(event.id);
                     W.show({
                         title: (sheet.words && sheet.words.title) || 'Event',

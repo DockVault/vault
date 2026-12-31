@@ -654,6 +654,7 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
     .cal-two { grid-template-columns: minmax(0, 1fr); }
     .cal-two > div + div { border-top: 1px solid var(--surface-3); border-left: 0; }
     .cal-inside .cal-f-row input[type="date"] { flex: 1 1 60%; }
+    .cal-ask .cal-f-row input[type="time"] { min-width: 8.5rem; }    /* "10:00 AM" and its button */
     /* a finger that goes across is ours, up and down it scrolls */
     .cal-strip, .cal-times .cal-scroll { touch-action: pan-y pinch-zoom; }
 }
