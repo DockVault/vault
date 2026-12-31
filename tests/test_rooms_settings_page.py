@@ -66,6 +66,16 @@ for (const [name, arrangedRows] of Object.entries(arranged)) {
                    headings: box.querySelectorAll('h4').map((h) => h.textContent),
                    rooms_enabled: why('rooms_enabled'), chat_history_days: why('chat_history_days') };
 }
+const READERS = ROW({ group: 'calendar', key: 'calendar_readers', label: 'Who can open events', kind: 'enum',
+    choices: ['choose_server', 'choose_nobody', 'server', 'nobody'], env: 'CALENDAR_READERS', source: 'admin',
+    value: 'nobody', deployment: 'choose_server', stored: 'nobody' });
+rows = [READERS];
+await window.RetentionSettings.load();
+seen.back = box.querySelectorAll('.retention-reset').map((b) => b.textContent);
+rows = [{ ...READERS, locked: true, source: 'locked', stored: null, value: 'choose_nobody',
+    deployment: 'choose_nobody' }];
+await window.RetentionSettings.load();
+seen.fixed = [box.querySelectorAll('strong').map((s) => s.textContent), why('calendar_readers')];
 console.log(JSON.stringify(seen));
 """
 
@@ -96,6 +106,15 @@ def test_the_room_settings_are_drawn_only_where_rooms_are_not_held_off_and_a_loc
     assert env_lock == ("Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes it: "
                         "CHAT_HISTORY_DAYS=5 in .env, then restart the vault (python dockvault.py restart)."), seen
     assert seen["default_lock"]["chat_history_days"] == ["SERVER WORDS FOR A KEPT DEFAULT"], seen
+
+
+def test_a_choice_is_named_by_its_words_everywhere_and_by_its_own_name_only_in_the_env_line():
+    """Beside the list as in it. Mutation: a choice is shown as the word it is stored as: caught."""
+    seen = _run()
+    assert seen["back"] == ["Use the deployment's value (People choose, Vault is proposed)"], seen
+    values, (line,) = seen["fixed"]
+    assert values == ["People choose, Nobody else is proposed"], seen
+    assert "CALENDAR_READERS=choose_nobody in .env" in line, seen
 
 
 def test_the_settings_search_leaves_out_what_the_catalogue_holds_off():
