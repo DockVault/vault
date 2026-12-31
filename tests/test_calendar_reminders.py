@@ -1159,6 +1159,25 @@ def test_whom_a_free_thread_asks_next(told, monkeypatch, sooner, failed, order):
     assert " ".join(lane.get_nowait().item.user_id for _ in range(5)) == order
 
 
+@pytest.mark.parametrize("have, sooner, failed, order", [
+    ("ada", {}, {}, "bob dan cyd eve ada"),
+    ("dan eve", {}, {}, "ada dan bob eve cyd"),
+    ("ada", {"ada": 5}, {}, "ada dan bob eve cyd"),
+    ("bob", {}, {"ada": 3, "bob": 5}, "cyd dan eve ada bob"),
+], ids=["at one push service", "at another one", "whose event begins sooner", "two failed"])
+def test_who_has_theirs_already_comes_after_those_alike_in_all_else(told, monkeypatch, have, sooner, failed, order):
+    """After whoever is at the same push service, begins as soon and failed or did not, as they. Mutations: not looked
+    at, for devices that failed or for the others; looked at before the event or the push service: each caught."""
+    lane = pn._Lines()
+    monkeypatch.setattr(pn, "_monotonic", lambda: 10_000.0)
+    for mixed, (who, host) in enumerate([("ada", "one"), ("bob", "one"), ("cyd", "one"), ("dan", "two"),
+                                         ("eve", "two")]):
+        _waits(lane, who, host, mixed, sooner.get(who, 0), told=have.split())
+        if who in failed:
+            pn._failed[f"https://{host}/{who}"] = 10_000.0 - 60 * failed[who]
+    assert " ".join(lane.get_nowait().item.user_id for _ in range(5)) == order
+
+
 def test_of_one_persons_devices_one_is_asked_at_a_time(told):
     """Whichever push services they are at, and until then another person's comes first. Mutation: caught."""
     lane, asked = pn._Lines(), []
