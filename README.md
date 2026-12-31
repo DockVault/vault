@@ -634,7 +634,7 @@ When an account is made an administrator, its password stops working, its sessio
 chooses a new one with a reset link sent to their own address. The promoting administrator gets the link
 to hand over when no email can be sent, and when it is not certain whose the address is. They may leave
 the new password out, but not for an account that holds a password someone else set, or held one in the
-14 days before, nor for one that changed its own address after somebody else had set its password. The
+14 days before, nor for one that changed its own email address. The
 question before says which of these applies, and names both addresses. It also lists what was added to
 the account while somebody else may have known its password (passkeys, SSH keys, devices and the like),
 which goes too unless they untick it, and everything older that signs in to it. Every administrator is
