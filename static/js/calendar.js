@@ -308,7 +308,12 @@
     });
     // Whoever has set up no key yet is taken to where that is done: they have nothing to unlock. `then` goes on from
     // its last step with what they were at, and `back` is what that button says.
+    // No other window of the calendar opens while this is asked: it would come up under the question.
     async function unlock(then = null, back = 'Go on to your calendar') {
+        const asked = C.asking = askForKey(then, back);
+        try { return await asked; } finally { if (C.asking === asked) C.asking = null; }
+    }
+    async function askForKey(then, back) {
         try {
             await zkEnsureUnlocked('Enter your passphrase to open your calendar.');
             return Boolean(zkState.privateKey);
@@ -318,13 +323,14 @@
                     + 'for zero-knowledge vaults.' });
                 return false;
             }
-            if (error && error.message && !error.shown) showError(error.message);
+            // Whoever closed the question knows that they did.
+            if (error && error.message && !error.shown && !/cancelled/i.test(error.message)) showError(error.message);
             return false;
         }
     }
     // One window at a time; the event it is about is marked, and the focus goes back to it.
     async function show(make, id = null) {
-        if (C.window || C.making) return;
+        if (C.window || C.making || C.asking) return;
         const { generation, views, locks } = C;
         C.making = true;
         let made;
@@ -499,6 +505,8 @@
         if (generation !== C.generation) return;
         const times = sheet.event.times.filter((time) => time[2] === D.TAKES_PLACE);
         const next = times.find((time) => time[1] * 1000 > Date.now()) || times[0];
+        await C.asking;                                 // what one came for opens once the passphrase is answered
+        if (generation !== C.generation) return;
         await goTo(id, start || (next ? next[0] : null), sheet);
     }
     // The person's own kinds. Without them every event has the same colour, and that is all.

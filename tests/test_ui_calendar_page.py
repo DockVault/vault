@@ -479,7 +479,7 @@ def test_save_asks_for_the_passphrase_that_locked_meanwhile_and_saves_once(peopl
     _press(page, "Save")
     expect(page.window.get_by_role("alert")).to_have_text("This needs your passphrase. Try again, and you are asked "
                                                           "for it.")
-    assert people.page.evaluate("() => [window.why.length, window.said]") == [1, ["Unlock cancelled."]]
+    assert people.page.evaluate("() => [window.why.length, window.said]") == [1, []]
     for label, words in (("Title", "Dentist"), ("Place", "Room 4")):
         expect(page.window.get_by_label(label)).to_have_value(words)
     assert _events(people) == []
@@ -641,6 +641,47 @@ def test_whoever_has_no_key_yet_is_taken_to_its_set_up_and_a_new_event_needs_one
     page.open().page.evaluate("() => window.opened[1].then()")
     page.page.wait_for_timeout(300)
     expect(page.window).to_have_count(0)
+
+
+def test_whoever_closes_the_passphrase_window_is_told_no_error(people):  # noqa: F811
+    """It said "Error: Unlock cancelled." to somebody who had just closed it themselves. What they press next opens."""
+    page = Page(people, "ada")
+    people.page.evaluate("() => { window.lock(); window.refused = 'Unlock cancelled.'; }")
+    page.open()
+    page.root.get_by_role("button", name="New event").click()
+    page.page.wait_for_function("() => window.why.length === 1")
+    page.page.wait_for_timeout(200)
+    assert page.page.evaluate("() => window.said") == []
+    expect(page.window).to_have_count(0)
+    page.root.get_by_role("button", name="Calendar settings").click()
+    page.titled("Calendar settings")
+
+
+@pytest.mark.parametrize("answer", ["given", "closed"])
+def test_no_other_window_opens_while_the_passphrase_is_asked_for(people, answer):  # noqa: F811
+    """The key takes a moment to come. The settings that were pressed in it opened under the question. An event one came
+    for from elsewhere waits instead. Mutations: the settings open; the event is lost: each caught."""
+    event = people.save("ada", people.new("ada", "bob", **MARCH)) if answer == "closed" else None
+    page = Page(people, "ada").open()
+    page.page.evaluate("""() => { window.lock(); const real = window.zkEnsureUnlocked;
+        window.zkEnsureUnlocked = (why) => new Promise((go, no) => {
+            window.go = (yes) => (yes ? go(real(why)) : no(new Error('Unlock cancelled.'))); }); }""")
+    page.root.get_by_role("button", name="New event").click()
+    page.page.wait_for_function("() => window.go")
+    page.root.get_by_role("button", name="Calendar settings").click()
+    if event:
+        page.page.evaluate("(id) => { Calendar.openEvent(id); }", event)
+    page.page.wait_for_timeout(400)
+    expect(page.window).to_have_count(0)
+    page.page.evaluate("(yes) => window.go(yes)", answer == "given")
+    if answer == "given":
+        page.titled("New event")
+    else:
+        expect(page.window).to_have_count(1)
+        expect(page.window).not_to_contain_text("Calendar settings")
+        page.shut()
+        page.root.get_by_role("button", name="Calendar settings").click()
+        page.titled("Calendar settings")
 
 
 def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  # noqa: F811
