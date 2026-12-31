@@ -37,7 +37,8 @@ def people(admin, ann, engine):  # noqa: F811
         return client, user["_username"], one, user["id"]
     yield another
     for one in devices:
-        assert one.failed == []
+        # WebKit calls a question that a page cut off as it closed refused by "access control checks".
+        assert [e for e in one.failed if not e.endswith("due to access control checks.")] == []
         one.context.close()
     for user_id in made:
         admin.delete_user(user_id)
