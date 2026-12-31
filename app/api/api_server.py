@@ -27431,6 +27431,7 @@ async def update_note(
             body.title, body.body, max(max_chars, note_encryption.block_of(len(n.sealed_text)) or 0))
         _drop_sealed(n)
         n.revision += 1
+        note_encryption.keep_its_time(n)            # as on the way there: the person wrote nothing
         done = "note_made_readable"
     elif edited:
         title, text = _clean_note_fields(

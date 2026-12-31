@@ -331,8 +331,12 @@ def test_the_star_works_in_every_state(w, ann):
 # --------------------------------------------------------------------------------------------- readable again
 
 def test_an_encrypted_note_becomes_readable_again_whatever_is_set_by_then(w, ann):
-    """Mutations: the setting or the choice asked for; the encrypted bytes kept: caught."""
+    """Mutations: the setting or the choice asked for; the encrypted bytes kept; updated_at moved, which turned the
+    list of a person's notes round: caught."""
     one = encrypted(w, ann)
+    with w.factory() as db:
+        db.query(m.Note).update({m.Note.updated_at: LONG_AGO})
+        db.commit()
     w.offered = False
     ask(w, ann, "PUT", "/notes/encryption-choice", choice="later")
     w.audits.clear()
@@ -342,6 +346,7 @@ def test_an_encrypted_note_becomes_readable_again_whatever_is_set_by_then(w, ann
     status, note = ask(w, ann, "PATCH", f"/notes/{one}", readable=True, revision=1, **text)
     assert status == 200 and "sealed" not in note
     assert (note["title"], note["body"], note["revision"], note["encrypted"]) == ("plan", "buy bread", 2, False)
+    assert note["updated_at"] == LONG_AGO.isoformat()
     kept = row(w, one)
     assert [kept[k] for k in ("key", "text", "whose", "of", "at")] == [None] * 5
     assert actions(w) == ["note_made_readable"]
