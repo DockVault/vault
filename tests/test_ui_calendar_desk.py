@@ -530,6 +530,30 @@ def test_whoever_suggested_the_time_that_was_taken_says_yes_to_it(people, word):
     assert (note["text"], note["answer"], note["differs"]) == ("Rather on Tuesday", word, word != "yes")
 
 
+@pytest.mark.parametrize("word", ["yes", "no"])
+def test_a_suggestion_that_was_taken_is_no_contradiction_to_who_cannot_read_the_event(people, word):  # noqa: F811
+    """Bob's time was taken, and then the event was closed to all but those with its key, which he was not given: his
+    own note stands there without a warning, while the vault says that he comes. Mutations: a time that nobody can see
+    there is another one; the vault's word is not looked at: each caught."""
+    bob, no_key = people.id["bob"], "desk.save(a, { fewer: true, keys: { [b]: null } })"
+    id_ = people.run("ada", no_key, people.new("ada", "bob", readers="server", when=[MONDAY]), bob)["id"]
+    _says(people, id_, answer="no", text="Rather on Tuesday", proposes=[NINE + 86400, END + 86400])
+    taken = {**people.draft("ada", id_, when=[TUESDAY]), "takes": {"person": bob, "number": 1}}
+    assert people.run("ada", no_key, taken, bob)["id"] == id_
+    [note] = people.run("bob", NOTES, id_)
+    assert note["differs"] is False
+    assert people.run("ada", no_key, people.draft("ada", id_, readers="nobody"), bob)["id"] == id_
+    assert people.read("bob", id_)["why"] == "no_key"
+
+    def says(answer):
+        for one in answer.get("notes", []) if isinstance(answer, dict) else []:
+            one["answer"] = word
+        return _shown(people, answer=word)(answer)
+    people.change = says
+    [note] = people.run("bob", NOTES, id_)
+    assert (note["text"], note["answer"], note["differs"]) == ("Rather on Tuesday", word, word != "yes")
+
+
 def test_of_which_series_an_event_is_stands_in_its_text(people):  # noqa: F811
     """The vault says that the event stands for a time of another series, whose yes it plants there, and the organiser
     saves the event. Mutations: the note is opened as one of the series the vault names; a save seals what the vault

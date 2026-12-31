@@ -1029,8 +1029,9 @@
                 // can have been taken in the series itself, which asked everybody anew with that.
                 const before = Boolean(along && its && its.along) && words.revision <= its.along[1];
                 const went = before && words.revision >= its.along[0];
-                const agrees_ = taken ? word === 'yes' && (along ? before : words.revision < note.revision)
-                        && Boolean(only) && same(only.slice(0, 2), words.proposes)
+                // Whoever cannot read the event any more has nothing to hold the time that was taken against.
+                const agrees_ = taken ? word === 'yes' && (along ? before || !its : words.revision < note.revision)
+                        && (!its || (Boolean(only) && same(only.slice(0, 2), words.proposes)))
                     : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
                             // Once everybody was asked anew, none that went along counts.
