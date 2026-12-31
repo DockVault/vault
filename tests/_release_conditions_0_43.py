@@ -72,8 +72,9 @@ SUMMARY = {
     "older-releases-refuse-events": (
         "While there is an event in the calendar, the table data_requirements records it: 0.42.1 refuses to start, as "
         "does every older release back to 0.33.1, because nobody would see their events there or be reminded of them. "
-        "To go back, everybody deletes the events they made. ALLOW_START_ON_NEWER_DATA=true starts 0.42.1 all the "
-        "same: the events are kept, and are there again after the next update. The check lists the record."),
+        "To go back, everybody deletes the events they made (one with others in it is cancelled first), and takes the "
+        "events of deleted accounts out of their calendar. ALLOW_START_ON_NEWER_DATA=true starts 0.42.1 all the same: "
+        "the events are kept, and are there again after the next update. The check lists the record."),
     "going-back-to-0-42-1": (
         "Going back, while there is no event in the calendar and no encrypted note: run python dockvault.py update "
         "--tag v0.42.1. Where CRYPTO_ALLOWED_SUITES in .env is a list, take the names 0.43.0 brought out of it first: "
