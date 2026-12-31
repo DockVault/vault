@@ -1328,6 +1328,21 @@ const SCENARIOS = {
             one: [n.title, n.body, !!n.sealed, n.revision], bad: !!server.notes.get(bad).sealed };
     },
 
+    async the_keys_page_says_what_is_left_once_the_work_ended() {
+        note('one', 'x');
+        const box = await keyPage();
+        const before = box.textContent;
+        await elsewhere('one', 'x', ME);                // encrypted by the work behind the window
+        P.tookOver();
+        await rest();
+        const after = box.textContent;
+        box.remove();
+        note('two', 'y');
+        P.tookOver();
+        await rest();
+        return { before, after, closed: box.textContent === after };
+    },
+
     async an_older_version_is_never_made_readable() {
         const id = await elsewhere('one', 'first');
         const first = server.notes.get(id);

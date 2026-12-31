@@ -945,15 +945,18 @@ const NotesPage = (() => {
         renderNotes();
     }
 
-    // That work ended, whatever came of it.
+    // That work ended, whatever came of it: the key's page, where it is open, says how many are left.
     function tookOver() {
         if (state.notes) sayState();
+        if (choiceIn) redrawChoice(choiceIn).catch(() => {});
     }
 
     // ---- the encryption key's page ----------------------------------------------------------------------------
 
     // The line about notes under the key's own status, in `box`.
+    let choiceIn = null;
     async function drawChoice(box) {
+        choiceIn = box;
         try { await readPolicy(); } catch (_) { return; }
         const on = policy.choice === 'on';
         const some = policy.encrypted > 0;

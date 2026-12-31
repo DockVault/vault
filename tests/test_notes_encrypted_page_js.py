@@ -426,6 +426,16 @@ def test_notes_are_made_readable_again_and_what_is_left_is_said(did):
                             "1 note stays as it is: it could not be opened or was changed meanwhile."]]
 
 
+def test_the_keys_page_says_what_is_left_once_the_work_ended(did):
+    """It was opened while the notes were encrypted behind it. Mutations: it stays as it was drawn; it is drawn again
+    after it was closed: each caught."""
+    got = did["the_keys_page_says_what_is_left_once_the_work_ended"]
+    assert "Administrators can still read 1 note." in got["before"]
+    assert "Keep the other note for myself" in got["before"]
+    assert got["after"].startswith("Only you can read your notes.") and "still read" not in got["after"]
+    assert got["closed"] is True
+
+
 def test_an_older_version_is_never_made_readable(did):
     got = did["an_older_version_is_never_made_readable"]
     assert got["sealed"] is True and got["said"][0][0] == "warning"
