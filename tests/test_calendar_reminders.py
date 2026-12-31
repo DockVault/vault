@@ -1194,6 +1194,34 @@ def test_everybody_is_told_once_before_anybody_is_told_twice(told):
     assert len(set(heard[:12])) == 12 and len(heard) == 24 and not lane.turns
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["in the same look", "at the next look"])
+@pytest.mark.parametrize("perhaps", [False, True], ids=["did not take it", "gave no answer"])
+def test_who_was_told_on_no_device_yet_comes_before_anybodys_second(told, perhaps, later):
+    """One person's first device did not take it, or gave no answer and perhaps has it; everybody else has theirs. Their
+    other device is asked next. Mutations: a device that failed, or that perhaps has it, says that its person was told,
+    in the same look or at the next one: each caught."""
+    ids, _phones = _people_with_a_phone(told, lambda n: False, 20)
+    for who in ids:
+        _phone(told, who)
+    lane = pn._Lines()
+    told.look(before(10))
+    lane.take_up(told.jobs.pop(), now=told.now)
+
+    def bad(*_a, answer, **_k):
+        answer["perhaps"] = perhaps
+        return wp.FAILED
+    for _ in range(19):
+        assert lane.take_up(lane.get_nowait(), now=told.now, send=lambda *a, **k: wp.SENT) == wp.SENT
+    turn = lane.get_nowait()        # the last in this look's order, so it is not the order that puts them first now
+    who = turn.item.user_id
+    assert lane.take_up(turn, now=told.now, send=bad) == wp.FAILED
+    if later:
+        told.look(before(9))
+        lane.take_up(told.jobs.pop(), now=told.now)
+    assert len(lane.turns) == 20 + (later and not perhaps)
+    assert lane.get_nowait().item.user_id == who
+
+
 def test_the_order_is_another_one_at_each_look(told):
     """Mutation: people are asked in the order the database gives them: caught."""
     ids, _phones = _people_with_a_phone(told, lambda n: False, 12)

@@ -602,8 +602,8 @@ ROWS = (
         "or is reminded of them there, and past events are not deleted on time.",
         "Ask everybody to delete the events they made (one with others in it is cancelled first), and to take the "
         "events of deleted accounts out of their calendar; " + _THEN_START + " Or accept that there is no calendar "
-        "until DockVault {version} or later runs again: ALLOW_START_ON_NEWER_DATA=true starts this version, the events are "
-        "kept, and they are there as before once a release that knows them runs.",
+        "until DockVault {version} or later runs again: ALLOW_START_ON_NEWER_DATA=true starts this version, the events "
+        "are kept, and they are there as before once a release that knows them runs.",
         _events, ("calendar_events",), "0.43.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}

@@ -1078,11 +1078,11 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
         # What another process or a later look has taken up is theirs to send.
         job = job._replace(about=tuple(calendar_reminders.still_unsent(db, job.about, job.written)))
     wanted = _still_told(db, job)
-    devices, have = _devices(db, wanted, now, second_factor_only=False, reminder=reminder), set()
+    devices, have = _devices(db, wanted, now, second_factor_only=False, reminder=reminder), frozenset()
     if reminder:
-        # Not to a device that has got it.
-        have = {one[0].id: str(one[0].user_id) for one in devices if _has_them(job, str(one[0].user_id), one[0].id)}
-        devices, have = [one for one in devices if one[0].id not in have], set(have.values())
+        # Not to a device that has got it, or perhaps has it: that one says nothing of the person (_Reminders.heard).
+        devices = [one for one in devices if not _has_them(job, str(one[0].user_id), one[0].id)]
+        have = frozenset(uid for uid in {str(one[0].user_id) for one in devices} if _has_them(job, uid))
     told = {uid for uid in sorted({str(d.user_id) for d, _alive in devices}) if due(job, uid)}
     allowances = {uid: _allowance(job, uid)[0] for uid in told if _allowance(job, uid) is not None}
     try:
@@ -1111,7 +1111,7 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
         # on: the next look offers it again to the pages they have then.
         waits = {uid for uid in wanted if ttl > 0 and (uid in told or not _has_them(job, uid))}
         calendar_reminders.forget(db, [one for one in job.about if one[0] not in waits], job.written)
-    return _Plan(sends, ttl, urgency, allowances, frozenset(have)) if sends and ttl > 0 else None
+    return _Plan(sends, ttl, urgency, allowances, have) if sends and ttl > 0 else None
 
 
 def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict, now: datetime) -> Optional[_Plan]:
@@ -1312,8 +1312,8 @@ class _Lines(queue.Queue):
     then, but before those who have five minutes more, as it may work again. One thread is kept for the others while any
     of them waits: many such devices would hold them all until their events are over. Of those who are alike in that,
     somebody at the push service with the fewest requests on their way, so that one that is away holds up nobody at
-    another; then who has not got theirs on any device yet, so that a slow push service tells everybody once before it
-    tells anybody twice; then whose failure is the longest ago; then in an order that is another at each look. So
+    another; then who has not got theirs on any device yet, so that a slow push service tells everybody there once before
+    it tells anybody twice; then whose failure is the longest ago; then in an order that is another at each look. So
     everybody's turn comes, and nobody is left out for what somebody else's device did. Of one person's devices one is
     asked at a time.
 

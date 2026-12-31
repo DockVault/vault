@@ -565,7 +565,8 @@ def test_an_approval_judges_the_account_as_it_stands_by_then(sessions, engine, p
         db.commit()
 
     async def approve(db):
-        return sso_admin_router._decide(db, str(asked), db.get(m.User, by), _request(), approve=True)["request"]["state"]
+        done = sso_admin_router._decide(db, str(asked), db.get(m.User, by), _request(), approve=True)
+        return done["request"]["state"]
     said = _at_once(sessions, engine, _turn_of(who), approve,
                     then=lambda on: on.execute(text(f"{meanwhile} WHERE id = '{who}'")))
     with sessions() as db:
