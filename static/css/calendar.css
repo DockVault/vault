@@ -457,7 +457,7 @@
 @keyframes cal-in { from { opacity: 0; } to { opacity: 1; } }
 .cal-window .modal-content { max-width: 480px; }
 .cal-window .modal-content:is(.is-form, .is-sheet:has(.cal-vote)) { max-width: 600px; }
-.cal-window .modal-content.is-sheet:has(.cal-vote-times.is-some) { max-width: 760px; }
+.cal-window .modal-content.is-sheet:has(.cal-vote-times.is-some) { max-width: 800px; }
 .cal-window .modal-content.is-sheet:has(.cal-vote-times.is-many) { max-width: 880px; }
 .cal-window .modal-content.is-wide { max-width: 900px; }
 .cal-window .modal-header { padding: var(--space-md) var(--space-lg); }
