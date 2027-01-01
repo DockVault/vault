@@ -79,8 +79,8 @@ def test_admin_all_links_table_revokes_any_users_link(page: Page, admin, admin_c
         expect(row).to_be_visible(timeout=10000)
         row.get_by_role("button", name="Revoke", exact=True).click()
         page.click("#confirm-modal-confirm-btn")
-        # After revoke the link is dead.
-        expect(page.locator("#nl-admin-summary")).to_be_visible(timeout=10000)
+        # After revoke the link is dead. The table says so once the vault has answered.
+        expect(row).to_contain_text("Revoked", timeout=10000)
         assert admin.clone_anonymous().post(f"/note-links/{link['token']}/redeem", json={}).status_code == 404
     finally:
         admin.delete_user(owner["id"])
