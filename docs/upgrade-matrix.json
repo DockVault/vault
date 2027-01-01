@@ -34,6 +34,9 @@
    "security_fixes_until": "2026-12-30"
   },
   "0.42": {
+   "security_fixes_until": "2027-01-02"
+  },
+  "0.43": {
    "security_fixes_until": null
   }
  },
@@ -5292,6 +5295,18 @@
     "without_sftp": 284,
     "with_sftp": 398
    }
+  },
+  "0.43.0": {
+   "released": "2027-01-02",
+   "notes": "People get a calendar: events with invitations and answers, votes on a time, reminders, files of other calendars, and a view of when somebody is busy; whoever makes an event chooses whether administrators can read it or only the people invited. Where an administrator offers it (off after an update), people can keep their notes so that only they can read them, and send one that way to another person. Compliance cases and legal holds can cover a person's calendar. Whoever becomes an administrator is asked to choose a new password, and a person hears of it when the address of their account is changed. A call comes back sooner when somebody changes networks. It publishes no advisory. Until 1.0, only the newest release is supported: 0.42.x is supported until 2027-01-02, the day this release ships (.github/SECURITY.md). Upgrade from 0.42.1 (an older release goes through it), with the checkout moved to v0.43.0 first. Schema, changed at the first start: fifteen new tables (calendar_answers, calendar_books, calendar_events, calendar_past_people, calendar_people, calendar_times, compliance_case_event_times, compliance_case_events, held_calendar_answers, held_calendar_events, held_calendar_past_people, held_calendar_people, held_calendar_times, held_item_key_copies and item_key_copies); new columns on admin_grants, compliance_exports, note_public_links, notes, push_subscriptions and users, each nullable or with a default; and a new index on notes (owner_id). Going back to 0.42.1 needs first that no event is in the calendar, no note is encrypted, no open compliance case asks for a calendar, and nothing a legal hold kept of one waits for its purge. The release page on GitHub has the full notes.",
+   "support": {
+    "eol": false,
+    "secure": true
+   },
+   "least_memory_mib": {
+    "without_sftp": 284,
+    "with_sftp": 398
+   }
   }
  },
  "edges": [
@@ -6400,6 +6415,55 @@
     {
      "id": "limits-move-into-env",
      "summary": "Run git fetch --tags && git checkout v0.42.1 first, then python dockvault.py update. From 0.42.1 the limits of the containers are lines in .env (VAULT_MEMORY=512m, VAULT_CPUS=1.0). A limit changed in a shipped compose file moves there: take the change out before the checkout moves (git checkout -- deploy does it when nothing else there is yours). The web server, the SFTP server and the cache run without swap, so one does not start where a compose file of your own raises its mem_limit alone: the update looks for that first, names the file and the line, and stops nothing."
+    }
+   ]
+  },
+  {
+   "from": "0.42.1",
+   "to": "0.43.0",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false,
+   "conditions": [
+    {
+     "id": "older-releases-refuse-encrypted-notes",
+     "summary": "From 0.43.0 people can have their notes encrypted in their browser, once an administrator offers it (Encrypted notes in Settings, Accounts & Access, or NOTES_ENCRYPTION=offer in .env; off after an update). While an encrypted note exists, the table data_requirements records it: 0.42.1 refuses to start, as does every older release back to 0.33.1, since it cannot show the note. To go back, each person turns the encryption of their notes off, on the page of their encryption key, or deletes them, and adds the encrypted notes that were sent to them to their own so that administrators can read them, or deletes those. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'older-releases-refuse-encrypted-notes'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "older-releases-refuse-cases-with-calendars",
+     "summary": "While a compliance case that is not closed asks for somebody's calendar, the table data_requirements records it: 0.42.1 refuses to start, as does every older release back to 0.33.1, because it would record none of the events the case covers. To go back, narrow each such case to leave its calendars out, or close it, and start 0.43.0 once. Closing a case releases its legal hold. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'cases-asking-for-calendars'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "older-releases-refuse-kept-calendars",
+     "summary": "What a legal hold kept of a calendar is purged COMPLIANCE_HOLD_PURGE_DELAY_DAYS after the hold's release. Until then the table data_requirements records it: 0.42.1 refuses to start, as does every older release back to 0.33.1, because it would keep it past that date. Nothing but the purge ends this. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'calendars-kept-by-legal-holds'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "older-releases-refuse-events",
+     "summary": "While there is an event in the calendar, the table data_requirements records it: 0.42.1 refuses to start, as does every older release back to 0.33.1, because nobody would see their events there or be reminded of them. To go back, everybody deletes the events they made (one with others in it is cancelled first), and takes the events of deleted accounts out of their calendar. ALLOW_START_ON_NEWER_DATA=true starts 0.42.1 all the same: the events are kept, and are there again after the next update. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'events-in-the-calendar'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "going-back-to-0-42-1",
+     "summary": "Going back, while there is no event in the calendar and no encrypted note: run python dockvault.py update --tag v0.42.1. Where CRYPTO_ALLOWED_SUITES in .env is a list, take the names 0.43.0 brought out of it first: 0.42.1 does not start with a name it does not know. A public link to a copy of an encrypted note shows two lines there in place of the note. The names of people's kinds of event and their working hours stay in the database, unread, and are there again after the next update."
+    },
+    {
+     "id": "calendar-from-the-first-start",
+     "summary": "From the first start on 0.43.0 people have a Calendar page and can invite those they can reach. To leave it off, write CALENDAR_ENABLED=false into .env before the update, or turn Calendar off in Settings, Chats and rooms. What is written in an event is encrypted in the browser. Whether administrators can read it is chosen for each event, and 'Vault', which lets them, is proposed; Who can open events, on the same page, sets it for everybody. Whoever has no encryption key yet sets one up before their first event. Update the checkout as well (git fetch --tags && git checkout v0.43.0): the setup of an older one leaves the new lines out of .env."
+    },
+    {
+     "id": "cases-from-before-cover-no-calendar",
+     "summary": "Only where compliance cases or legal holds are used: one made before 0.43.0 covers no calendar, also where it covers that person's chats. If it should cover their events, choose the person's calendar in the case after the update. An event changed or deleted before that is not kept."
+    },
+    {
+     "id": "suites-of-notes-and-events",
+     "summary": "Where CRYPTO_ALLOWED_SUITES in .env is a list, 0.43.0 writes a line into its log at each start until the list also names dv-wrap-note-p384-gcm-v4, dv-wrap-notelink-p384-gcm-v4, dv-wrap-event-p384-gcm-v4, dv-wrap-answer-p384-gcm-v4, dv-wrap-book-p384-gcm-v4, dv-wrap-roster-p384-gcm-v4, dv-wrap-notecopy-p384-gcm-v4 and dv-seal-item-key-v1. Notes and events work all the same. Add them after the update: 0.42.1 does not start with them. Without the line, or with default, there is nothing to do."
     }
    ]
   }
