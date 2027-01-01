@@ -266,6 +266,13 @@
     width: 100%;
 }
 
+/* On a phone the units scroll sideways in their box anyway: one line for each, so that a row stays low. */
+@media (max-width: 640px) {
+    .ct-admin-units .ct-admin-table :is(th, td) {
+        white-space: nowrap;
+    }
+}
+
 .ct-admin-people {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));

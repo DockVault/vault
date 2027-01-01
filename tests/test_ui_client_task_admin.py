@@ -221,6 +221,7 @@ def test_nothing_of_the_page_ends_outside_the_window_and_a_wide_table_scrolls(br
         units = box.locator(".ct-admin-units .ct-admin-scroll")
         if width == 390:
             assert units.evaluate("(one) => one.scrollWidth > one.clientWidth + 100")
+            assert units.locator("tbody tr").first.bounding_box()["height"] < 64, "a unit takes more than a line"
         below = box.locator(".ct-admin-units .ct-admin-actions").bounding_box()["y"]
         table = units.bounding_box()
         assert below - table["y"] - table["height"] >= 8, "the buttons stand on the table"
