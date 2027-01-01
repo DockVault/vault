@@ -199,6 +199,7 @@
 
 .ct-admin {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1.25rem;
     margin-top: 1rem;
 }
@@ -229,20 +230,32 @@
     color: var(--text-secondary);
 }
 
-.ct-admin-days-input {
-    width: 6rem;
+.ct-admin .ct-admin-days-input {
+    width: 5rem;
+}
+
+.ct-admin .ct-admin-mode {
+    width: auto;
+    max-width: 100%;
 }
 
 .ct-admin-task,
 .ct-admin-vaults,
 .ct-admin-persons,
+.ct-admin-cannot-run,
 .ct-admin-inactive {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: .75rem;
     padding: 1rem;
     background: var(--surface-1);
     border: 1px solid var(--surface-3);
     border-radius: var(--radius-md, .5rem);
+}
+
+.ct-admin-scroll {
+    max-width: 100%;
+    overflow-x: auto;
 }
 
 .ct-admin-table {

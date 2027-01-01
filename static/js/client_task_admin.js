@@ -117,6 +117,7 @@ const ClientTaskAdmin = (() => {
         return head;
     }
 
+    // In a box of its own, which scrolls where the table is wider than the page.
     function table(caption, columns, rows) {
         const t = el('table', 'data-table ct-admin-table');
         t.appendChild(el('caption', 'sr-only', caption));
@@ -141,7 +142,9 @@ const ClientTaskAdmin = (() => {
             body.appendChild(row);
         }
         t.appendChild(body);
-        return t;
+        const box = el('div', 'ct-admin-scroll');
+        box.appendChild(t);
+        return box;
     }
 
     function identOf(task) { return `${task.key}@${task.version}`; }

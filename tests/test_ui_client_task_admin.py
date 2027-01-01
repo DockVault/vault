@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import urllib.parse
 from pathlib import Path
 
@@ -185,6 +186,45 @@ def test_the_page_shows_the_servers_counts_acts_on_the_chosen_and_exports_with_t
         page.evaluate("ClientTaskAdmin.close()")
         assert box.is_hidden() and box.inner_text() == "" and page.evaluate("ClientTaskAdmin.state()") is None
         assert page.locator("#act-band").is_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
+# The vault's own styles in the order of its page; of the two looks the one of today.
+STYLES = [href for href in re.findall(r'<link rel="stylesheet" href="(/static/css/[a-z0-9_-]+\.css)',
+                                      (STATIC / "index.html").read_text(encoding="utf-8"))
+          if not href.endswith("/redesign.css")]
+# What of the page ends outside the window, but for what a box of its own scrolls into sight.
+OUTSIDE = """() => [...document.querySelectorAll('#client-task-admin *')].filter((one) => one.checkVisibility()
+    && !one.closest('.sr-only') && !(one.parentElement.closest('.ct-admin-scroll'))
+    && one.getBoundingClientRect().right > document.documentElement.clientWidth + .5)
+    .map((one) => `${one.tagName} ${one.className}`)"""
+
+
+@pytest.mark.parametrize("width", [390, 768])
+def test_nothing_of_the_page_ends_outside_the_window_and_a_wide_table_scrolls(browser, width):
+    """On a phone the page was twice as wide as the window, and the button back to Activity was not to be seen.
+    Mutations: a table without its box, and a column of the page that grows with what is in it: each caught."""
+    context, page, _stand, errors = _open(browser, handlers=True)
+    try:
+        page.set_viewport_size({"width": width, "height": 844})
+        for style in STYLES:
+            page.add_style_tag(url=style)
+        page.evaluate("() => { document.documentElement.dataset.ui = 'v2';"
+                      " document.getElementById('activity-section').classList.add('active'); }")
+        page.locator("#act-client-tasks").click()
+        box = page.locator("#client-task-admin")
+        box.locator(".ct-admin-task").wait_for()
+        assert page.evaluate(OUTSIDE) == []
+        assert page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth") <= 0
+        units = box.locator(".ct-admin-units .ct-admin-scroll")
+        if width == 390:
+            assert units.evaluate("(one) => one.scrollWidth > one.clientWidth + 100")
+        last = units.locator("th").last
+        last.scroll_into_view_if_needed()
+        seen = last.bounding_box()
+        assert seen["x"] >= 0 and seen["x"] + seen["width"] <= width
         assert errors == []
     finally:
         context.close()
