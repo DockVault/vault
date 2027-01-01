@@ -1164,7 +1164,7 @@ able to do.
 ### Upgrading to 0.43.0
 
 - **Move the checkout first:** `git fetch --tags && git checkout v0.43.0`, then `python dockvault.py update`. Once the
-  new image is downloaded, that takes less than a minute, and the vault is away for about half of it. It takes no
+  new image is downloaded, that takes about a minute, and the vault is away for about half of it. It takes no
   backup by itself. To have one, run `python dockvault.py backup` first.
 - **People get a calendar at the first start.** To leave it off, write `CALENDAR_ENABLED=false` into `.env` before the
   update. As shipped, administrators can read an event unless whoever makes it chooses otherwise: **Who can open
