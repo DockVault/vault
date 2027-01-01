@@ -392,38 +392,55 @@
 }
 
 /* ---- a vote on several times (static/js/calendar_vote.js) ---- */
+/* One grid for all the times: when, who can, and what can be pressed, which takes the room of its words. */
+.cal-vote { container: cal-vote / inline-size; }
 .cal-vote p { margin: 0; }
-.cal-vote-times { margin: var(--space-md) 0; border: 1px solid var(--surface-3); border-radius: var(--radius-lg); background: var(--surface-0); }
-.cal-vote-time, .cal-vote-heads { display: flex; align-items: center; gap: var(--space-md); padding: .7rem .9rem; }
-.cal-vote-time + .cal-vote-time, .cal-vote-heads + .cal-vote-time { border-top: 1px solid var(--surface-3); }
-.cal-vote-heads { justify-content: flex-end; gap: 0; padding-block: .4rem; }
-.cal-vote-what { flex: 1 1 14rem; min-width: 0; }
-.cal-vote-what b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.cal-vote-times {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto; margin: var(--space-md) 0;
+    border: 1px solid var(--surface-3); border-radius: var(--radius-lg); background: var(--surface-0);
+}
+.cal-vote-time, .cal-vote-top {
+    display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-columns: subgrid;
+    align-items: center; padding: .7rem .9rem;
+}
+.cal-vote-top { padding-block: .4rem; }
+.cal-vote-time + .cal-vote-time, .cal-vote-top + .cal-vote-time { border-top: 1px solid var(--surface-3); }
+.cal-vote-what { min-width: 0; }
+.cal-vote-what b { display: block; color: var(--text-primary); font-weight: 500; overflow-wrap: anywhere; }
+.cal-vote-what b > span { display: inline-block; }              /* too long for one line: the day, then the hours */
 .cal-vote-time.is-best b { font-weight: 700; }
 .cal-vote-what details { font-size: var(--text-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
 .cal-vote-what summary { width: fit-content; cursor: pointer; }
-.cal-vote-marks { display: flex; }
+.cal-vote-heads, .cal-vote-marks { display: flex; grid-column: 2; margin-left: var(--space-md); }
 .cal-vote-marks span, .cal-vote-heads span { display: grid; flex: none; width: 2.4rem; place-items: center; color: var(--text-secondary); }
 .cal-vote-heads span { font-size: var(--text-xs); font-weight: 650; }
 .cal-vote-marks .is-yes { color: var(--cal-teal); }
 .cal-vote-marks .icon { width: 18px; height: 18px; stroke-width: 2.5; }
-.cal-vote-heads::after, .cal-vote-time > :last-child:not(.cal-vote-marks) { flex: 0 0 11rem; }
-.cal-vote-heads::after { content: ""; margin-left: var(--space-md); }
-.cal-vote-time > .btn { white-space: nowrap; }
+.cal-vote-time > :is(.btn, .cal-vote-answers, .cal-vote-passed) { grid-column: 3; margin-left: var(--space-md); white-space: nowrap; }
 .cal-vote-answers { display: flex; }
-.cal-vote-answers .seg-btn { flex: 1 1 0; justify-content: center; border: 1px solid var(--surface-4); text-align: center; }
+.cal-vote-answers .seg-btn { flex: 1 1 auto; justify-content: center; border: 1px solid var(--surface-4); text-align: center; }
 .cal-vote-answers .seg-btn + .seg-btn { border-left: 0; }
 .cal-vote-answers [aria-disabled="true"] { opacity: .7; cursor: default; }
 .cal-vote-failed { color: var(--text-primary); font-weight: 600; }
 .cal-vote-failed:not(:empty) { margin-bottom: var(--space-sm); }
 .cal-vote-passed { color: var(--text-secondary); }
+/* no room for when and who beside each other: who can stands below the time, and the photos above the first */
+@container cal-vote (width < 650px) {
+    .is-some :is(.cal-vote-heads, .cal-vote-marks) { grid-column: 1 / -1; margin-left: -.5rem; }
+    .is-some .cal-vote-marks { grid-row: 2; margin-top: .4rem; }
+}
+@container cal-vote (width < 760px) {
+    .is-many :is(.cal-vote-heads, .cal-vote-marks) { grid-column: 1 / -1; margin-left: -.5rem; }
+    .is-many .cal-vote-marks { grid-row: 2; margin-top: .4rem; }
+}
 @media (max-width: 760px) {
-    .cal-vote-heads, .cal-vote-marks { display: none; }
-    .cal-vote-heads + .cal-vote-time { border-top: 0; }
-    .cal-vote-time { flex-wrap: wrap; }
-    .cal-vote-time > :last-child:not(.cal-vote-what) { flex: 1 0 auto; }
+    .cal-vote-top, .cal-vote-marks { display: none; }
+    .cal-vote-top + .cal-vote-time { border-top: 0; }
     .cal-vote-time .btn, .cal-vote-answers .seg-btn { min-height: 44px; }
     .cal-vote-what summary { padding-block: .7rem; }
+}
+@media (max-width: 480px) {
+    .cal-vote-time > :is(.btn, .cal-vote-answers, .cal-vote-passed) { grid-column: 1 / -1; margin-left: 0; }
 }
 
 /* ---- the event window (static/js/calendar_window.js, static/js/calendar_form.js) ---- */
@@ -433,6 +450,8 @@
 @keyframes cal-in { from { opacity: 0; } to { opacity: 1; } }
 .cal-window .modal-content { max-width: 480px; }
 .cal-window .modal-content:is(.is-form, .is-sheet:has(.cal-vote)) { max-width: 600px; }
+.cal-window .modal-content.is-sheet:has(.cal-vote-times.is-some) { max-width: 760px; }
+.cal-window .modal-content.is-sheet:has(.cal-vote-times.is-many) { max-width: 880px; }
 .cal-window .modal-content.is-wide { max-width: 900px; }
 .cal-window .modal-header { padding: var(--space-md) var(--space-lg); }
 .cal-window .modal-header h3 { font-size: var(--text-xl); }

@@ -59,16 +59,18 @@
         return b;
     }
 
-    // 'Tue 2 February, 09:00 to 12:30', or the days of an event for whole days.
-    function whenText({ from, to }, allDay, zone) {
+    // 'Tue 2 February, 09:00 to 12:30', or the days of an event for whole days: in the one or two parts that are not
+    // broken where the line is too long for its place.
+    function whenParts({ from, to }, allDay, zone) {
         const day = (which) => words().dayText(which, { weekday: 'short', day: 'numeric', month: 'long' });
         if (allDay) {
             const [first, last] = [T.local(from, 'UTC').day, T.local(to - 1, 'UTC').day];
-            return first === last ? day(first) : `${day(first)} to ${day(last)}`;
+            return first === last ? [day(first)] : [`${day(first)} to`, day(last)];
         }
         const [a, b] = [T.local(from, zone), T.local(to, zone)];
-        const end = words().clockText(b.clock);
-        return `${day(a.day)}, ${words().clockText(a.clock)} to ${a.day === b.day ? end : `${day(b.day)}, ${end}`}`;
+        const [begins, ends] = [a, b].map((one) => words().clockText(one.clock));
+        return a.day === b.day ? [`${day(a.day)},`, `${begins} to ${ends}`]
+            : [`${day(a.day)}, ${begins} to`, `${day(b.day)}, ${ends}`];
     }
     const momentText = (ms, zone) => {
         const at = T.local(ms, zone);
@@ -131,12 +133,15 @@
                 ? document.activeElement.dataset.key : null;
             const unfolded = new Set([...list.querySelectorAll('details[open]')].map((d) => d.dataset.start));
             const columns = everybody && e.people.length <= COLUMNS ? e.people : [];
+            // More columns want a wider window, and stand below the time where it cannot be wide (calendar.css).
+            list.classList.toggle('is-some', columns.length > 0 && columns.length < 6);
+            list.classList.toggle('is-many', columns.length > 5);
             list.replaceChildren();
             if (columns.length) {
                 const heads = el('div', 'cal-vote-heads');
                 heads.setAttribute('aria-hidden', 'true');
                 for (const person of columns) heads.append(headOf(person));
-                list.append(heads);
+                list.append(el('div', 'cal-vote-top', heads));
             }
             const top = best(all);
             for (const time of all) {
@@ -159,12 +164,13 @@
         function row(time, { own, isOpen, everybody, columns, best: isBest, unfolded }) {
             const e = s.event;
             const passed = time.from < o.now();
-            const text = whenText(time, e.all_day, o.zone);
+            const parts = whenParts(time, e.all_day, o.zone);
+            const text = parts.join(' ');
             const node = el('div', `cal-vote-time${isBest ? ' is-best' : ''}`);
             node.setAttribute('role', 'group');
             node.setAttribute('aria-label', text);
             const what = el('div', 'cal-vote-what');
-            what.append(el('b', '', text));
+            what.append(el('b', '', ...parts.flatMap((one, i) => [i ? ' ' : '', el('span', '', one)])));
             if (everybody) what.append(tally(time, unfolded));
             node.append(what);
             if (columns.length) {

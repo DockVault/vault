@@ -300,6 +300,73 @@ def test_a_vote_names_no_time_as_the_one_of_the_event(win, people):  # noqa: F81
     expect(win.box.locator(".modal-footer .btn-primary")).to_have_count(0)
 
 
+# Of each time that is voted on: the lines its day and hours take, and what stands on something else or outside.
+LINES = """(box) => {
+    const paper = box.querySelector('.modal-content');
+    const at = (one) => one.getBoundingClientRect();
+    const seen = (one) => one && one.checkVisibility();
+    const words = (one) => { const range = document.createRange(); range.selectNodeContents(one); return range; };
+    const lines = (one) => {
+        const texts = document.createTreeWalker(one, NodeFilter.SHOW_TEXT), ends = new Set();
+        while (texts.nextNode()) for (const its of words(texts.currentNode).getClientRects()) {
+            ends.add(Math.round(its.bottom));
+        }
+        return ends.size;
+    };
+    return { sideways: paper.scrollWidth - paper.clientWidth, width: at(paper).width,
+        rows: [...box.querySelectorAll('.cal-vote-time')].map((row) => {
+            const time = row.querySelector('b');
+            const parts = [time, row.querySelector('.cal-vote-marks'), row.querySelector(':scope > .btn'),
+                row.querySelector('.cal-vote-answers')].filter(seen);
+            const on = (a, b) => at(a).left < at(b).right - .5 && at(b).left < at(a).right - .5
+                && at(a).top < at(b).bottom - .5 && at(b).top < at(a).bottom - .5;
+            const button = row.querySelector(':scope > .btn'), marks = row.querySelector('.cal-vote-marks');
+            return { text: time.textContent, parts: parts.length, lines: lines(time),
+                whole: [...time.children].length > 0 && [...time.children].every((one) => lines(one) === 1),
+                below: Boolean(seen(marks)) && at(marks).top >= at(row.querySelector('.cal-vote-what')).bottom,
+                over: parts.some((a, i) => parts.some((b, j) => i < j && on(a, b))),
+                out: parts.some((one) => at(one).right > at(row).right + .5 || at(one).left < at(row).left - .5),
+                spare: seen(button) ? Math.round(at(button).width - words(button).getBoundingClientRect().width) : 0 };
+        }) };
+}"""
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
+@pytest.mark.parametrize("width", [1440, 1024, 768, 390])
+def test_the_times_of_a_vote_are_read_at_a_glance_however_many_people_are_asked(win, people, width, skin):  # noqa: F811
+    """A day with its hours takes one line, and two where it ends on another day or on a phone, for whoever takes one of
+    the times and for whoever votes. With seven people it took eleven lines, and the button the half of the window.
+    Mutations: the window stays as wide as a form, who can stands beside the time also where there is no room for it,
+    and a time is broken wherever its line ends: each caught."""
+    _dress(win, skin)
+    win.page.set_viewport_size({"width": width, "height": 900})
+    when = [{"day": day, "clock": clock, "minutes": minutes, "zone": "Europe/Athens"} for day, clock, minutes in (
+        ("2027-09-29", "10:00", 150), ("2027-09-29", "22:00", 180), ("2027-10-04", "10:00", 90))]
+    id_ = people.save("ada", people.new("ada", "bob", state="vote", when=when))
+    win.page.evaluate("() => { window.two = { ...window.desks }; }")
+    for name in ("ada", "bob"):
+        for many in (2, 3, 4, 5, 6, 7, 8, 12):
+            win.page.evaluate("() => { window.desks = { ...window.two }; }")
+            win.page.evaluate(CROWD, [name, many - 2])
+            win.open(name, id_)
+            expect(win.box.locator(".cal-vote-time")).to_have_count(3)
+            got, wide = win.box.evaluate(LINES), width > 760
+            told = (name, many, got["sideways"], got["width"], *map(str, got["rows"]))
+            assert got["sideways"] <= 0, told
+            marks = win.box.locator(".cal-vote-time").first.locator(".cal-vote-marks > span")
+            assert marks.count() == (many if many <= 8 else 0), told
+            for row in got["rows"]:
+                assert row["lines"] <= (2 if " to Thu" in row["text"] or not wide else 1), told
+                assert row["whole"] and not row["over"] and not row["out"], told
+                assert width < 1024 or not row["below"], told       # who can stands in the line of the time
+                # What is pressed is as wide as its words, and on a phone as wide as the window.
+                assert row["spare"] < 60 if wide else row["parts"] == 2, told
+            if wide and many <= 8:
+                heads, under = (win.box.locator(one).first.locator("> span").nth(many - 1).bounding_box()
+                                for one in (".cal-vote-heads", ".cal-vote-marks"))
+                assert abs(heads["x"] - under["x"]) < 1, told
+
+
 @pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
 def test_on_a_phone_the_window_is_the_whole_page(win, people, skin):  # noqa: F811
     """Mutation: a sheet that leaves a strip of the page behind it: caught."""
