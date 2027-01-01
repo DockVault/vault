@@ -28,7 +28,8 @@ ASK, EDITOR, MEANWHILE = "#notes-encrypt-modal", "#note-editor-modal", "#note-me
 MORE = "#notes-encrypt-more-modal"
 TITLE, BODY = "#note-editor-title-input", "#note-editor-body-input"
 PROMPT = "#confirm-modal-input"
-CUT_OFF = re.compile(r"(https?:/)?/[^/ ]+/client-tasks/[0-9a-f-]{36}/progress due to access control checks\.")
+CUT_OFF = re.compile(r"(?:https?:/)?/[^/ ]+/(?:client-tasks/[0-9a-f-]{36}/(progress)|(zk-enabled))"
+                     r" due to access control checks\.")
 
 
 @pytest.fixture(params=["chromium", "firefox", "webkit"])
@@ -431,9 +432,10 @@ def test_a_page_loaded_again_midway_goes_on_with_its_own_turn(ann, device):
         expect(one.card(title)).to_contain_text(f"{WORDS} {title}", timeout=20000)
     expect(one.page.locator(MORE)).to_be_hidden()
     nothing_readable(client, one)
-    # WebKit calls it an error of the page that the reload cut off the request which says how far it is.
-    cut = [e for e in one.failed if CUT_OFF.fullmatch(e)]
-    assert len(cut) <= 1 and one.failed == cut
+    # WebKit calls it an error of the page that the reload cut off what it asked when the work stopped: how far it is,
+    # and for the key's window how many notes are left. Once each, and nothing else.
+    cut = [CUT_OFF.fullmatch(e) for e in one.failed]
+    assert all(cut) and len({e.groups() for e in cut}) == len(cut), one.failed
     one.failed.clear()
 
 
