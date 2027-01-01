@@ -375,6 +375,28 @@ def test_no_section_is_wider_than_the_phone(page: Page, phone_admin, skin):
 
 @pytest.mark.ui
 @pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_the_words_in_the_search_of_the_notes_fit_on_a_phone(page: Page, phone_admin, skin):
+    """ "Search notes by titl" stood there: the box had less than half of the width. """
+    _login(page, phone_admin, skin)
+    _go(page, "notes")
+    room = """(box) => {
+        const look = getComputedStyle(box), pen = document.createElement('canvas').getContext('2d');
+        pen.font = `${look.fontWeight} ${look.fontSize} ${look.fontFamily}`;
+        return box.clientWidth - parseFloat(look.paddingLeft) - parseFloat(look.paddingRight)
+            - pen.measureText(box.placeholder).width;
+    }"""
+    box, new, tabs = (page.locator(f"#notes-section {one}") for one in ("#notes-search", "#note-new-btn", ".tabs"))
+    for width in (320, 390, 768):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert box.evaluate(room) >= 4, width
+        if width < 640:                                 # the box and the button end where the tabs below them end
+            ends = [one.bounding_box() for one in (box, new, tabs)]
+            assert len({round(b["x"] + b["width"]) for b in ends}) == 1, (width, ends)
+            assert ends[0]["y"] + ends[0]["height"] < ends[1]["y"], (width, ends)
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
 def test_nothing_of_the_top_bar_is_cut_on_a_small_phone(page: Page, phone_admin, skin):
     """The bar is as wide as the phone and clips nothing itself, so the page's width does not tell: each of its
     controls is on the screen, none lies over another, and only the name gives way, to an ellipsis."""
