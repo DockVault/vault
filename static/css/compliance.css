@@ -160,12 +160,13 @@
 .compliance .cmp-ws.cmp-ws-phone :is(.cmp-ws-chats, .cmp-ws-calendars)[data-reading=""] .cmp-chat-read { display: none; }
 
 @media (max-width: 640px) {
-    /* Tables become cards: each cell on its own line, its column's name before it. */
+    /* Tables become cards: each cell on its own line, its column's name before it, and a long text goes on under the
+       text, not under the name. */
     .compliance .cmp-table thead { display: none; }
     .compliance .cmp-table, .compliance .cmp-table tbody, .compliance .cmp-table tr, .compliance .cmp-table td { display: block; width: 100%; }
     .compliance .cmp-table tr { border-bottom: 1px solid var(--surface-3); padding: 6px 0; }
-    .compliance .cmp-table td { padding: 1px 4px; }
-    .compliance .cmp-table td::before { content: attr(data-label); display: inline-block; min-width: 96px; color: var(--text-tertiary); }
+    .compliance .cmp-table td { padding: 1px 4px 1px 100px; overflow-wrap: anywhere; }
+    .compliance .cmp-table td::before { content: attr(data-label); display: inline-block; min-width: 96px; margin-left: -96px; color: var(--text-tertiary); }
     .cmp-sheet .cmp-sheet-content { width: 100%; max-width: none; height: 100vh; max-height: 100vh; border-radius: 0; }
     .cmp-facts { grid-template-columns: 1fr; }
     .cmp-facts dd { margin-bottom: 4px; }

@@ -375,7 +375,7 @@ const ClientTaskAdmin = (() => {
         const blocked = el('section', 'ct-admin-cannot-run');
         blocked.appendChild(el('h4', null, 'Cannot run for them'));
         blocked.appendChild(el('p', 'text-sm text-secondary',
-            'They said they cannot meet what the change needs; it waits in the background until they can.'));
+            'They said they cannot meet what the change needs. It waits in the background until they can.'));
         const blockedRows = [];
         for (const u of data.cannot_run || []) {
             blockedRows.push([u.person ? (u.person.username || u.person.id) : '', u.vault ? (u.vault.name || u.vault.id)

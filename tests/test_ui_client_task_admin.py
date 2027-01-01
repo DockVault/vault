@@ -221,6 +221,9 @@ def test_nothing_of_the_page_ends_outside_the_window_and_a_wide_table_scrolls(br
         units = box.locator(".ct-admin-units .ct-admin-scroll")
         if width == 390:
             assert units.evaluate("(one) => one.scrollWidth > one.clientWidth + 100")
+        below = box.locator(".ct-admin-units .ct-admin-actions").bounding_box()["y"]
+        table = units.bounding_box()
+        assert below - table["y"] - table["height"] >= 8, "the buttons stand on the table"
         last = units.locator("th").last
         last.scroll_into_view_if_needed()
         seen = last.bounding_box()
@@ -259,7 +262,8 @@ def test_a_change_is_told_in_words_for_how_many_it_runs_and_how_far_it_is(browse
         assert block.locator("h4 + p").inner_text() == words
         # An administrator has nothing to start where it begins by itself.
         assert block.locator(".ct-admin-start").count() == (1 if task.get("trigger") == "admin" else 0)
-        assert "test.admin" not in page.locator("#client-task-admin").inner_text()
+        texts = page.locator("#client-task-admin").inner_text()
+        assert "test.admin" not in texts and ";" not in texts
         assert errors == []
     finally:
         context.close()

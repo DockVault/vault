@@ -222,6 +222,10 @@
     gap: .5rem;
 }
 
+.ct-admin-actions {
+    margin-top: .75rem;
+}
+
 .ct-admin-days {
     display: inline-flex;
     align-items: center;

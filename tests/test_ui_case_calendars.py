@@ -413,6 +413,10 @@ def test_a_case_of_calendars_alone_on_a_phone(browser: Browser, world, ui):
         row = page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]')
         for who in (olga, otto):
             expect(row.locator('[data-label="About"]')).to_contain_text(who["_username"])
+        # A text of two lines goes on under itself, not under the name of its column.
+        begins = row.locator('[data-label="About"]').evaluate("""(cell) => { const words = document.createRange();
+            words.selectNodeContents(cell.lastChild); return [...words.getClientRects()].map((r) => r.left); }""")
+        assert len(begins) > 1 and max(begins) - min(begins) < 1, begins
         row.click()
         expect(page.locator(".cmp-case-calendars")).to_be_visible(timeout=15000)
         expect(page.locator(".cmp-case .cmp-vaults")).to_have_count(0)
