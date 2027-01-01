@@ -508,6 +508,23 @@ def test_ones_own_events_come_back_from_a_file_as_they_were(people):  # noqa: F8
     assert len(next(words for words in theirs if words["title"] == "Every week")["times"]) == 4
 
 
+@pytest.mark.parametrize("width,height", [(1440, 900), (1280, 640), (390, 844)])
+def test_what_became_of_the_file_is_in_sight_once_it_is_saved(people, width, height):  # noqa: F811
+    """"2 events are in the file" came up below the lower edge of the settings. Mutation: nothing is scrolled in."""
+    people.save("ada", people.new("ada", title="Plan"))
+    people.page.set_viewport_size({"width": width, "height": height})
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="Calendar settings").click()
+    for _ in range(4):
+        page.window.get_by_role("button", name="Add a category").click()
+    _saved(people, page.window.get_by_role("button", name="Save my events as a file").click)
+    answer = page.window.get_by_text("1 event is in the file.")
+    expect(answer).to_be_visible()
+    box, above, below = (one.bounding_box() for one in (answer, page.window.locator(".modal-header"),
+                                                        page.window.locator(".modal-footer")))
+    assert above["y"] + above["height"] <= box["y"] and box["y"] + box["height"] <= below["y"]
+
+
 def test_a_time_that_was_moved_and_what_shows_as_free_come_back_from_a_file(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", title="Every week", when=[{
         "day": "2027-03-02", "clock": "10:00", "minutes": 45, "zone": "Europe/Athens",

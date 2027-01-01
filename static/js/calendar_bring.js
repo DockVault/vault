@@ -274,8 +274,9 @@
             got.other && `Votes and cancelled events are left out: ${got.other.toLocaleString('en')}.`,
             got.closed && `${some(got.closed, 'event', 'events')} cannot be opened here and ${got.closed === 1 ? 'is'
                 : 'are'} left out.`].filter(Boolean).join(' ');
+            said.scrollIntoView({ block: 'center' });       // the settings are long, and come back from their beginning
         });
-        const said = el('small');
+        const said = el('small', 'cal-file-said');
         said.setAttribute('role', 'status');
 
         return el('div', null,
