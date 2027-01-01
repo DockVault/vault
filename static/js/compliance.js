@@ -974,7 +974,8 @@
         const head = el('div', 'cmp-head');
         head.appendChild(el('h2', 'cmp-title', 'Compliance'));
         head.appendChild(el('p', 'text-secondary text-sm cmp-sub',
-            'Investigations of other people\'s vaults, legal holds and the auditor right. Every step is recorded, and owners are told.'));
+            'Investigations of other people\'s vaults, legal holds and the auditor right. Every step is recorded, and the '
+            + 'people concerned are told.'));
         const tabs = el('div', 'tabs cmp-tabs');
         tabs.setAttribute('role', 'tablist');
         if (!tabsFor().some(([k]) => k === CP.tab)) CP.tab = 'cases';
@@ -1146,8 +1147,16 @@
         return ownersOf(c).length ? text : text.slice(0, 1).toUpperCase() + text.slice(1);
     }
 
-    // Who is told of a step: a vault has an owner, chats and calendars have people.
-    const toldOnes = (c) => (ofFiles(c) ? 'The owners' : 'The people it is about');
+    // Who is told of a step: the owners of its vaults, and the people whose chats or calendar it covers.
+    const ofPeople = (c) => !!(c.chats || c.calendars);
+    const toldOnes = (c) => (ofPeople(c) ? 'The people it is about' : 'The owners');
+
+    // When they were told, at the head of a case.
+    function toldWhen(c) {
+        const mail = { sent: '✓', queued: 'queued', retrying: 'retrying', failed: 'failed', no_email_address: 'no address' };
+        return el('span', 'cmp-told text-secondary', (ofPeople(c) ? 'People' : 'Owners') + ' told ' + when(c.owners_told.at)
+            + ' · app ✓ · email ' + (mail[c.owners_told.email] || '–'));
+    }
 
     function approveQuestion(c) {
         const opens = ofFiles(c) ? ['open the files in ' + vaultsText(c)] : [];
@@ -1234,10 +1243,7 @@
         top.appendChild(title);
         top.appendChild(badge(c.effective_status || c.status));
         if (c.access_ends_at && (c.effective_status || c.status) === 'active') top.appendChild(el('span', 'cmp-ends', untilText(c.access_ends_at)));
-        if (c.owners_told && c.owners_told.at) {
-            top.appendChild(el('span', 'cmp-told text-secondary', (ofFiles(c) ? 'Owners' : 'People') + ' told ' + when(c.owners_told.at) + ' · app ✓ · email '
-                + ({ sent: '✓', queued: 'queued', retrying: 'retrying', failed: 'failed', no_email_address: 'no address' }[c.owners_told.email] || '–')));
-        }
+        if (c.owners_told && c.owners_told.at) top.appendChild(toldWhen(c));
         page.appendChild(top);
         const msg = el('div', 'cmp-msg');
         msg.hidden = true;
@@ -2096,10 +2102,7 @@
         head.appendChild(el('strong', 'cmp-ws-number', 'Case ' + (c.number || '')));
         head.appendChild(badge(c.effective_status || c.status));
         head.appendChild(el('span', 'cmp-ends', untilText(c.access_ends_at)));
-        if (c.owners_told && c.owners_told.at) {
-            head.appendChild(el('span', 'cmp-told text-secondary', 'Owner notified ' + when(c.owners_told.at) + ' · app ✓ · email '
-                + ({ sent: '✓', queued: 'queued', retrying: 'retrying', failed: 'failed', no_email_address: 'no address' }[c.owners_told.email] || '–')));
-        }
+        if (c.owners_told && c.owners_told.at) head.appendChild(toldWhen(c));
         const tools = el('div', 'cmp-ws-tools');
         const tabFiles = button('Files', 'btn-secondary cmp-ws-tab', () => switchTab('files'), { 'data-tab': 'files' });
         const tabLog = button('Case log', 'btn-secondary cmp-ws-tab', () => switchTab('log'), { 'data-tab': 'log' });
