@@ -1221,7 +1221,13 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
         "holds_standing": len(legal_holds.standing(db, case.id)), "chats": case_chats.asked(db, case),
         "calendars": case_events.asked(db, case),
     }
+    # Whom the case is about: never to an administrator it concerns, who sees it only as an owner does.
+    named = own or (admin and not concerned)
     if light:
+        if named and out["chats"]:
+            out["chats_of"] = case_chats.whose_names(db, case, viewer)
+        if named and out["calendars"]:
+            out["calendars_of"] = case_events.whose_names(db, case)
         return out
     out["you_may"] = {"approve": may(lambda d, c, p, n: decision_refusal(d, c, p, n) if admin else NOT_ALLOWED),
                     "reject": may(lambda d, c, p, n: turn_down_refusal(d, c, p, n) if admin else NOT_ALLOWED),
@@ -1233,9 +1239,8 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
         out["justification"] = _open(case, "justification_enc", "justification")
     if own or admin:
         out["owner_note"] = _open(case, "owner_note_enc", "owner_note")
-    # The people named, and free text that may name whom the case is about: never to an administrator the case
-    # concerns, who sees it only as an owner does.
-    if own or (admin and not concerned):
+    # The people named, and free text that may name whom the case is about.
+    if named:
         out["reject_reason"] = _open(case, "reject_reason_enc", "reject_reason")
         out["close_reason"] = _open(case, "close_reason_enc", "close_reason")
         out["objections"] = objections(case)

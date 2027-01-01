@@ -1078,17 +1078,16 @@
                 ? 'No cases yet. A case is asked for here and approved by an independent administrator.'
                 : 'No cases.')));
         } else {
-            const t = table(['Case', 'Status', 'Auditor', 'Owners', 'Vaults', 'Access until', 'Hold', 'Files opened', 'Exports']);
+            const t = table(['Case', 'Status', 'Auditor', 'About', 'Vaults', 'Access until', 'Hold', 'Files opened', 'Exports']);
             shown.forEach((c) => {
                 const tr = el('tr', 'cmp-case-row');
                 tr.dataset.caseId = c.id;
                 tr.tabIndex = 0;
-                const owners = Array.from(new Set((c.vaults || []).map((v) => v.owner).filter(Boolean)));
                 cell(tr, 'Case', c.number || ('Asked ' + day(c.requested_at)));
                 const st = cell(tr, 'Status', badge(c.effective_status || c.status));
                 if (c.you_may_approve) st.appendChild(el('span', 'badge badge-warning cmp-yours', 'Your approval'));
                 cell(tr, 'Auditor', c.auditor || '');
-                cell(tr, 'Owners', owners.join(', '));
+                cell(tr, 'About', aboutText(c));
                 cell(tr, 'Vaults', String((c.vaults || []).length));
                 cell(tr, 'Access until', c.access_ends_at ? when(c.access_ends_at) : (c.status === 'pending' ? (c.access_days + ' days once approved') : ''));
                 cell(tr, 'Hold', c.holds_standing ? 'Standing' : (c.hold ? 'Asked' : ''));
@@ -1131,14 +1130,37 @@
         return out.length ? out.join(', and ') : 'chats';
     }
 
+    const ownersOf = (c) => Array.from(new Set((c.vaults || []).map((v) => v.owner).filter(Boolean)));
+
+    // Whether a case is about files: one of chats or calendars alone names no vault.
+    const ofFiles = (c) => (c.vaults || []).length > 0 || !(c.chats || c.calendars);
+
+    const vaultsText = (c) => plural((c.vaults || []).length, 'vault') + (ownersOf(c).length ? ' of ' + ownersOf(c).join(', ') : '');
+
+    // What of a case is read, not opened: "the chats of olga", "the calendar of otto".
+    const readsOf = (c) => [c.chats && chatsOfText(c.chats_of), c.calendars && calendarsOfText(c.calendars_of)].filter(Boolean);
+
+    // Whom a case is about, in the list: the owners of its vaults, then whose chats and calendars it covers.
+    function aboutText(c) {
+        const text = [ownersOf(c).join(', '), ...readsOf(c)].filter(Boolean).join(', and ');
+        return ownersOf(c).length ? text : text.slice(0, 1).toUpperCase() + text.slice(1);
+    }
+
+    // Who is told of a step: a vault has an owner, chats and calendars have people.
+    const toldOnes = (c) => (ofFiles(c) ? 'The owners' : 'The people it is about');
+
+    function approveQuestion(c) {
+        const opens = ofFiles(c) ? ['open the files in ' + vaultsText(c)] : [];
+        const reads = readsOf(c);
+        if (reads.length) opens.push('read ' + reads.join(', and '));
+        return 'Approve case access as described? ' + toldOnes(c) + ' are told at once, and the auditor can '
+            + opens.join(', and can ') + '.';
+    }
+
     function summaryLine(c) {
-        const owners = Array.from(new Set((c.vaults || []).map((v) => v.owner).filter(Boolean)));
         const asks = [];
-        if ((c.vaults || []).length || !(c.chats || c.calendars)) {
-            asks.push('view files' + (c.can_export ? ' and export copies' : '') + ' in ' + plural((c.vaults || []).length, 'vault')
-                + (owners.length ? ' of ' + owners.join(', ') : ''));
-        }
-        const reads = [c.chats && chatsOfText(c.chats_of), c.calendars && calendarsOfText(c.calendars_of)].filter(Boolean);
+        if (ofFiles(c)) asks.push('view files' + (c.can_export ? ' and export copies' : '') + ' in ' + vaultsText(c));
+        const reads = readsOf(c);
         if (reads.length) asks.push('read ' + (c.can_export ? 'and export ' : '') + reads.join(', and '));
         let text = (c.auditor || 'The auditor') + ' asks to ' + asks.join(', and to ') + ' for ' + plural(c.access_days || 0, 'day');
         if (c.files_from || c.files_to) text += ', ' + andList(['files', c.chats && 'messages', c.calendars && 'events'].filter(Boolean)) + ' from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now') + ' (days in UTC)';
@@ -1213,7 +1235,7 @@
         top.appendChild(badge(c.effective_status || c.status));
         if (c.access_ends_at && (c.effective_status || c.status) === 'active') top.appendChild(el('span', 'cmp-ends', untilText(c.access_ends_at)));
         if (c.owners_told && c.owners_told.at) {
-            top.appendChild(el('span', 'cmp-told text-secondary', 'Owners told ' + when(c.owners_told.at) + ' · app ✓ · email '
+            top.appendChild(el('span', 'cmp-told text-secondary', (ofFiles(c) ? 'Owners' : 'People') + ' told ' + when(c.owners_told.at) + ' · app ✓ · email '
                 + ({ sent: '✓', queued: 'queued', retrying: 'retrying', failed: 'failed', no_email_address: 'no address' }[c.owners_told.email] || '–')));
         }
         page.appendChild(top);
@@ -1271,7 +1293,7 @@
                 card.appendChild(lines(whose.map((p) => [p.username || 'an account since deleted',
                     'the events they are in, their own and those they are invited to'])));
             } else card.appendChild(el('p', 'text-sm', 'The case covers calendars.'));
-            card.appendChild(el('p', 'text-secondary text-sm', 'The people whose calendars they are are told as a vault\'s owner is. The others in an event are not.'));
+            card.appendChild(el('p', 'text-secondary text-sm', 'Whoever\'s calendar is read is told, as a vault\'s owner is. The others in an event are not.'));
             page.appendChild(card);
         }
         const vcard = el('section', 'card cmp-card cmp-vaults');
@@ -1296,7 +1318,7 @@
         const wrap = el('div', 'cmp-table-wrap');
         wrap.appendChild(vt.table);
         vcard.appendChild(wrap);
-        if ((c.vaults || []).length || !c.chats) page.appendChild(vcard);
+        if (ofFiles(c)) page.appendChild(vcard);
         if (c.owner_note) {
             const card = el('section', 'card cmp-card');
             card.appendChild(el('h3', 'cmp-h', 'The auditor\'s note to the owners'));
@@ -1343,12 +1365,10 @@
         if (may.approve && may.approve.may) {
             bar.appendChild(button('Approve', 'btn-primary cmp-approve', () => run(async () => {
                 const sure = typeof showConfirm === 'function' ? await showConfirm(
-                    'Approve case access as described? The owners are told at once, and the auditor can open the files'
-                        + (c.chats || c.calendars ? ' and read the ' + [c.chats && 'chats', c.calendars && 'calendars'].filter(Boolean).join(' and the ') : '') + '.',
-                    'Approve the case', null, 'Approve') : true;
+                    approveQuestion(c), 'Approve the case', null, 'Approve') : true;
                 if (!sure) throw problem(0, null, 'Not approved.');
                 await cmp('/compliance/cases/' + c.id + '/approve', { method: 'POST', headers: version });
-                ok('Approved. The owners have been told.');
+                ok('Approved. ' + toldOnes(c) + ' have been told.');
             })));
         }
         if (may.reject && may.reject.may) {
@@ -1368,7 +1388,7 @@
             bar.appendChild(button('Extend', 'btn-secondary cmp-extend', () => run(async () => {
                 const days = await askText('How many more days?', 'Extend access', '7', 'number');
                 await cmp('/compliance/cases/' + c.id + '/extend', { json: { days: parseInt(days, 10) }, headers: version });
-                ok('Extended. The owners have been told.');
+                ok('Extended. ' + toldOnes(c) + ' have been told.');
             })));
         }
         if (may.narrow && may.narrow.may) {
@@ -1385,7 +1405,7 @@
             bar.appendChild(button('Close the case', 'btn-danger cmp-close', () => run(async () => {
                 const reason = await askReason('Why is the case closed? Its legal holds are released with it.', 'Close the case');
                 await cmp('/compliance/cases/' + c.id + '/close', { json: { reason } });
-                ok('Closed. The owners have been told.');
+                ok('Closed. ' + toldOnes(c) + ' have been told.');
             })));
         }
         const why = c.status === 'pending' ? cannot('approve it', may.approve) : cannot('close it', may.close);
@@ -2093,7 +2113,7 @@
                 try {
                     const reason = await askReason('Why is the case closed? Its legal holds are released with it.', 'Close the case');
                     await cmp('/compliance/cases/' + c.id + '/close', { json: { reason } });
-                    ok('Closed. The owners have been told.');
+                    ok('Closed. ' + toldOnes(c) + ' have been told.');
                     openCase(c.id);
                 } catch (e) { fail(e); }
             }));

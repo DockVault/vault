@@ -634,6 +634,9 @@ def test_the_case_page_names_whose_chats_to_the_auditor_and_to_no_one_it_concern
     assert seen["chats"] is True and seen["chats_of"]["people"] == [{"user_id": str(people.olga.id), "username": "olga"}]
     assert [r["room_id"] for r in seen["chats_of"]["rooms"]] == [str(room.id)]
     assert "chats_of" not in cases.case_view(db, case, people.bob)
+    from app.api import compliance_router as cr
+    (row,) = cr.list_cases(current_user=people.uma, db=db)["cases"]
+    assert row["chats_of"] == seen["chats_of"]                       # the list names them too
     # The room's name: the auditor's once the case reads it, anyone else's who decides only when they are in it.
     assert [r["name"] for r in seen["chats_of"]["rooms"]] == [None]
     _approve(db, case, people.carl)

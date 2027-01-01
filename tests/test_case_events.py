@@ -445,6 +445,23 @@ def test_whose_calendars_a_case_covers_is_said_to_who_may_know(db, people):  # n
     assert "calendars_of" not in cases.case_view(db, his, people.bob), "it is about them"
 
 
+def test_the_list_of_cases_says_whose_calendars_and_chats_each_covers(db, people):  # noqa: F811
+    """Mutations: the list leaves the names out, and gives them to an administrator whom the case concerns: caught."""
+    from app.api import compliance_router as routes
+    ottos = _approve(db, _ask(db, people.uma, _calendars(people.otto)), people.carl)
+    bobs = _ask(db, people.uma, _calendars(people.bob))
+    db.commit()
+
+    def listed(viewer):
+        return {c["id"]: c.get("calendars_of") for c in routes.list_cases(current_user=viewer, db=db)["cases"]}
+    otto, bob = ([{"user_id": str(who.id), "username": name}] for who, name in ((people.otto, "otto"),
+                                                                                (people.bob, "bob")))
+    assert listed(people.uma) == {str(ottos.id): otto, str(bobs.id): bob}
+    assert listed(people.carl) == {str(ottos.id): otto, str(bobs.id): bob}
+    assert listed(people.bob) == {str(ottos.id): otto}
+    assert cases.case_view(db, bobs, people.bob, light=True).get("calendars_of") is None
+
+
 # --------------------------------------------------------------------------- the routes
 
 def test_the_events_somebody_is_in_are_counted_for_choosing_and_no_others(db, people):  # noqa: F811

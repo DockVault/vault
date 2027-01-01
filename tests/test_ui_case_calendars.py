@@ -193,7 +193,9 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         expect(b.locator(".cmp-summary-line")).to_contain_text(
             "to read and export the calendar of " + olga["_username"])
         b.locator(".cmp-approve").click()
-        expect(b.locator("#confirm-modal.active")).to_contain_text("open the files and read the calendars.")
+        whose = olga["_username"]
+        expect(b.locator("#confirm-modal.active")).to_contain_text(
+            f"open the files in 1 vault of {whose}, and can read the calendar of {whose}.")
         _confirm_dialog(b)
         _step_up(b, bob, bob_codes)
         expect(b.locator(".cmp-case-head .cmp-status")).to_have_attribute("data-status", "active", timeout=15000)
@@ -408,8 +410,12 @@ def test_a_case_of_calendars_alone_on_a_phone(browser: Browser, world, ui):
     try:
         _login(page, world["uma"], world["codes"])
         _compliance(page, drawer=True)
-        page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]').click()
+        row = page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]')
+        for who in (olga, otto):
+            expect(row.locator('[data-label="About"]')).to_contain_text(who["_username"])
+        row.click()
         expect(page.locator(".cmp-case-calendars")).to_be_visible(timeout=15000)
+        expect(page.locator(".cmp-case .cmp-vaults")).to_have_count(0)
         _fits(page)
         page.locator(".cmp-open-ws").click()
         expect(page.locator(".cmp-ws-calendars .cmp-chat-list")).to_be_visible(timeout=15000)
