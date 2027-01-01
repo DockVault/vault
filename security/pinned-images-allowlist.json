@@ -130,6 +130,20 @@
     },
     {
       "image": "coturn/coturn",
+      "id": "CVE-2026-154739",
+      "reason": "Fixed in sqlite-libs 3.54.1-r2 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.53.4-r0, so there is no build to move to yet. The finding is a heap overflow in a NEAR query on an FTS5 table with the largest page size, reached by someone who can run SQL. turnserver opens a database only when one is configured: the relay authenticates with a shared secret (use-auth-secret) and has none, so /var/lib/coturn stays empty, which tests/test_call_relay_docker.py checks after allocations. So no SQL runs there and no database file reaches it from anyone else, and turnserver's own statements name no FTS5 table. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2027-01-01",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-154740",
+      "reason": "Fixed in sqlite-libs 3.54.1-r2 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.53.4-r0, so there is no build to move to yet. The finding is a heap overflow when a prefix query merges the lists of a crafted FTS5 index, reached by someone who can run SQL or hand over a database file. turnserver opens a database only when one is configured: the relay authenticates with a shared secret (use-auth-secret) and has none, so /var/lib/coturn stays empty, which tests/test_call_relay_docker.py checks after allocations. So no SQL runs there and no database file reaches it from anyone else, and turnserver's own statements name no FTS5 table. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2027-01-01",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
       "id": "CVE-2026-11979",
       "reason": "Fixed in libxml2 2.13.9-r5 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is in the xmlcatalog utility's --shell mode, which the image does not have. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
       "added": "2026-12-21",

@@ -704,10 +704,10 @@ def test_the_same_package_and_path_twice_in_the_allow_list_is_refused(tmp_path):
     assert len(pi.load_allowlist(_allowlist(tmp_path, [_FILE_ENTRY, other_image, other_path]))) == 3
 
 
-# At most 10 entries, and 25 more for the call relay alone while it is pinned to the build they were reviewed for
+# At most 10 entries, and 27 more for the call relay alone while it is pinned to the build they were reviewed for
 # (one for each finding in coturn's 4.19.2 Alpine build): once its pin moves, 10 for everything again.
 ALLOW_LIST_CAP = 10
-RELAY_CAP = 25
+RELAY_CAP = 27
 MEDIA_CAP = 10
 RELAY_REVIEWED_DIGEST = "974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01"
 MEDIA_REVIEWED_DIGEST = "d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
@@ -740,7 +740,8 @@ def test_the_relays_longer_list_ends_with_the_build_it_was_reviewed_for():
     assert _over_the_cap(entries, pins) is None
     moved = [dataclass_replace(p, digest="f" * 64) if p.repository == "coturn/coturn" else p for p in pins]
     assert _over_the_cap([_entry()] * 11, moved) and not _over_the_cap([_entry()] * 10, moved)
-    assert _over_the_cap([_entry()] * 11, pins) and _over_the_cap([_entry(image="coturn/coturn")] * 26, pins)
+    assert _over_the_cap([_entry()] * 11, pins)
+    assert _over_the_cap([_entry(image="coturn/coturn")] * (RELAY_CAP + 1), pins)
 
 
 def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
@@ -758,7 +759,7 @@ def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
 
 # The committed list is judged on the day its newest entries were written: the loader refuses an entry dated
 # after the day it judges by.
-COMMITTED_DAY = datetime.date(2026, 12, 28)
+COMMITTED_DAY = datetime.date(2027, 1, 1)
 
 
 def test_the_committed_allow_list_lets_gosu_pass_in_the_database_image_and_no_other_file():
@@ -803,7 +804,8 @@ RELAY = "coturn/coturn:4.19.2-alpine@sha256:" + "c" * 64
 RELAY_REVIEWED = {
     **{vid: ("libcrypto3", "libssl3") for vid in ("CVE-2026-107493", "CVE-2026-107494", "CVE-2026-121482",
                                                   "CVE-2026-124709", "CVE-2026-84786")},
-    **{vid: ("sqlite-libs",) for vid in ("CVE-2026-119373", "CVE-2026-119374", "CVE-2026-119379", "CVE-2026-119586")},
+    **{vid: ("sqlite-libs",) for vid in ("CVE-2026-119373", "CVE-2026-119374", "CVE-2026-119379", "CVE-2026-119586",
+                                            "CVE-2026-154739", "CVE-2026-154740")},
     **{vid: ("libxml2",) for vid in ("CVE-2026-11979", "CVE-2026-86138", "CVE-2026-86139", "CVE-2026-86140",
                                      "CVE-2026-86142", "CVE-2026-86143", "CVE-2026-86144")},
     **{vid: ("krb5-libs",) for vid in ("CVE-2026-137717", "CVE-2026-144713", "CVE-2026-144714")},
@@ -811,6 +813,8 @@ RELAY_REVIEWED = {
                                                                     "CVE-2026-38753", "CVE-2026-38754",
                                                                     "CVE-2026-38755")},
 }
+# The two Alpine fixed after the others: their entries were written later and end with them.
+RELAY_ADDED_LATER = ("CVE-2026-154739", "CVE-2026-154740")
 
 
 KADMIND = "CVE-2026-155441"
@@ -843,13 +847,14 @@ def test_the_committed_allow_list_lets_the_call_relay_s_reviewed_findings_pass_u
     relay = [e for e in entries if e.image == "coturn/coturn" and e.id != KADMIND]     # that one ends sooner
     assert sorted(e.id for e in relay) == sorted(RELAY_REVIEWED)
     for entry in relay:
-        assert (entry.added, entry.expires) == (datetime.date(2026, 12, 21), datetime.date(2027, 1, 31)), entry
+        added = datetime.date(2027, 1, 1) if entry.id in RELAY_ADDED_LATER else datetime.date(2026, 12, 21)
+        assert (entry.added, entry.expires) == (added, datetime.date(2027, 1, 31)), entry
         assert entry.path is None and entry.package is None, entry
         assert entry.reason.endswith("Move the pin when a build carries the fix."), entry
     findings = [_finding("High", "fixed", ("1.0-r1",), vid, "coturn/coturn", RELAY, package, platform=platform)
                 for vid, packages in RELAY_REVIEWED.items() for package in packages
                 for platform in ("linux/amd64", "linux/arm64")]
-    assert len(findings) == 78
+    assert len(findings) == 82
     assert not pi.decide(findings, entries, COMMITTED_DAY).failed
     # The relay's own entries alone (the cache and database images' end sooner).
     assert not pi.decide(findings, relay, datetime.date(2027, 1, 31)).failed
