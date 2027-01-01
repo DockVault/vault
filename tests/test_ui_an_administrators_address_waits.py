@@ -117,7 +117,12 @@ def test_not_now_ends_the_asking_and_your_account_keeps_it(page: Page, admin, bo
         expect(page.locator(BANNER)).to_have_count(0)
         open_account(page, "profile")
         place = page.locator("#us-email-waits")
-        expect(place.get_by_role("button", name="Send me a code")).to_be_visible(timeout=10000)
+        send = place.get_by_role("button", name="Send me a code")
+        expect(send).to_be_visible(timeout=10000)
+        for width in (1440, 390):                       # the line of the next row ran along the button's lower edge
+            page.set_viewport_size({"width": width, "height": 844})
+            button, role = send.bounding_box(), page.locator(".us-row", has=page.locator("#us-role")).bounding_box()
+            assert 12 <= role["y"] - button["y"] - button["height"] <= 24, width
         show_tab(page, "sign-in")
         show_tab(page, "profile")
         expect(place.get_by_role("button", name="Send me a code")).to_have_count(1)
