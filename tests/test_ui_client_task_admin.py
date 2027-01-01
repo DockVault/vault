@@ -66,7 +66,9 @@ OVERVIEW = {
     "by_person": [{"user_id": "p1", "username": "ann", "counts": _counts(done=1)},
                   {"user_id": "p2", "username": "ben", "counts": _counts(pending=1)}],
     "inactive": {"days": 30, "people": [{"user_id": "p2", "username": "ben", "last_sign_in": None,
-                                         "units_waiting": 1}]},
+                                         "units_waiting": 1},
+                                        {"user_id": "p3", "username": "cara", "units_waiting": 1,
+                                         "last_sign_in": "2026-11-02T09:00:00Z"}]},
 }
 
 # What the page's other scripts give it, stood in for: the list of handlers, the app's request helper (which
@@ -164,6 +166,10 @@ def test_the_page_shows_the_servers_counts_acts_on_the_chosen_and_exports_with_t
         assert "wrap.unreadable: 1" in box.locator(".ct-admin-failures").inner_text()
         assert "ben" in box.locator(".ct-admin-inactive").inner_text()
         assert "Never" in box.locator(".ct-admin-inactive").inner_text()
+        # Days and times as everywhere else, never as the server writes them.
+        assert "09:00:00Z" not in box.inner_text()
+        for place in (".ct-admin-units tbody tr", ".ct-admin-inactive"):
+            assert "2026" in box.locator(place).first.inner_text(), place
         assert page.evaluate("window.ctCalls") == [["GET", "/admin/client-tasks?inactive_days=30", None]]
 
         box.locator('input.ct-admin-pick[data-unit="u-ben"]').check()

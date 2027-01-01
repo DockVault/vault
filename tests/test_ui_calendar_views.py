@@ -482,12 +482,14 @@ def test_the_name_of_what_lasts_several_days_uses_its_whole_bar(opened, skin, wi
     next days' squares, and one that runs on over a day whose line its bar does not have: each caught."""
     page = opened(width, 900)
     studio, office = "The studio is closed, back on Monday the 25th", "Office move, and everything that comes with it, " * 4
-    show(page, [whole("2027-01-18", "2027-01-22", studio), whole("2027-01-14", "2027-01-19", office, own=True)],
+    show(page, [whole("2027-01-18", "2027-01-22", studio), whole("2027-01-14", "2027-01-22", office, own=True)],
          view="month", skin=skin)
     seen = page.evaluate(NAME, [studio, [20, 150, 250]])
     assert not seen["cut"] and seen["on"] == [True, True, True]
     assert seen["one"] < seen["left"] + 250 < seen["right"] <= seen["end"]
     # What is pressed on the name in a later day is that day's part of the bar.
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('[data-day]').dataset.day",
+                         [seen["left"] + 250, seen["y"]]) > "2027-01-18"
     page.mouse.click(seen["left"] + 250, seen["y"])
     assert told(page, "open")[0][0] == f"{studio} 2027-01-18"
     # A longer one is cut where its bar ends, in this week and, from its first letter on, in the next.
@@ -496,9 +498,20 @@ def test_the_name_of_what_lasts_several_days_uses_its_whole_bar(opened, skin, wi
         box, name = part.bounding_box(), part.locator("span").evaluate(
             "(n) => { const b = n.getBoundingClientRect(); return [b.x, b.right, n.scrollWidth > n.clientWidth]; }")
         day = page.locator(".cal-month [data-day='2027-01-14']").bounding_box()["width"]
-        days = (4, 2)[nth]
+        days = (4, 5)[nth]
         assert name[2] and box["x"] < name[0]
         assert (days - 1) * day + 40 < name[1] - box["x"] <= days * day + 1
+
+
+def test_the_line_around_what_waits_for_an_answer_goes_around_its_whole_bar(opened):
+    """Each day had its own dashed line, so there were lines between the days. Mutation: that again: caught."""
+    page = opened(1280, 900)
+    show(page, [whole("2027-01-19", "2027-01-21", "Trade fair", answer="ask")], view="month")
+    bars = page.locator(".cal-month .cal-line.is-band").evaluate_all("""(all) => all.map((one) => {
+        const look = getComputedStyle(one);
+        return [look.borderTopStyle, parseFloat(look.borderLeftWidth), parseFloat(look.borderRightWidth),
+                look.outlineStyle]; })""")
+    assert bars == [["dashed", 3, 0, "none"], ["dashed", 0, 0, "none"], ["dashed", 0, 1, "none"]]
 
 
 def test_the_name_of_a_bar_ends_before_a_day_that_has_no_line_for_it(opened):

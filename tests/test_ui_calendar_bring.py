@@ -523,6 +523,9 @@ def test_what_became_of_the_file_is_in_sight_once_it_is_saved(people, width, hei
     box, above, below = (one.bounding_box() for one in (answer, page.window.locator(".modal-header"),
                                                         page.window.locator(".modal-footer")))
     assert above["y"] + above["height"] <= box["y"] and box["y"] + box["height"] <= below["y"]
+    said, hint = (one.evaluate("(n) => Number(getComputedStyle(n).fontWeight)") for one in (
+        answer, page.window.get_by_text("The file has the events you made.")))
+    assert said > hint, "it does not stand out from the line above it"
 
 
 def test_a_time_that_was_moved_and_what_shows_as_free_come_back_from_a_file(people):  # noqa: F811
