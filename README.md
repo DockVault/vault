@@ -1163,19 +1163,22 @@ able to do.
 
 ### Upgrading to 0.43.0
 
-- **Move the checkout first:** `git fetch --tags && git checkout v0.43.0`, then `python dockvault.py update`.
+- **Move the checkout first:** `git fetch --tags && git checkout v0.43.0`, then `python dockvault.py update`. Once the
+  new image is downloaded, that takes less than a minute, and the vault is away for about half of it. It takes no
+  backup by itself. To have one, run `python dockvault.py backup` first.
 - **People get a calendar at the first start.** To leave it off, write `CALENDAR_ENABLED=false` into `.env` before the
   update. As shipped, administrators can read an event unless whoever makes it chooses otherwise: **Who can open
   events** under Settings, Chats and rooms sets it for everybody.
-- **If `.env` has a list in `CRYPTO_ALLOWED_SUITES`,** add these eight names after the update, not before:
-  `dv-wrap-note-p384-gcm-v4`, `dv-wrap-notelink-p384-gcm-v4`, `dv-wrap-event-p384-gcm-v4`,
-  `dv-wrap-answer-p384-gcm-v4`, `dv-wrap-book-p384-gcm-v4`, `dv-wrap-roster-p384-gcm-v4`,
-  `dv-wrap-notecopy-p384-gcm-v4` and `dv-seal-item-key-v1`. Until then notes and events work, and the log has a
-  line about it at each start.
+- **Only if your `.env` has a list in `CRYPTO_ALLOWED_SUITES`.** Most have none, or `default`, and then there is
+  nothing to do. To a list, add these eight names after the update, not before: `dv-wrap-note-p384-gcm-v4`,
+  `dv-wrap-notelink-p384-gcm-v4`, `dv-wrap-event-p384-gcm-v4`, `dv-wrap-answer-p384-gcm-v4`,
+  `dv-wrap-book-p384-gcm-v4`, `dv-wrap-roster-p384-gcm-v4`, `dv-wrap-notecopy-p384-gcm-v4` and `dv-seal-item-key-v1`.
+  Until then notes and events work, and the log has a line about it at each start.
 - **To go back to 0.42.1, these have to go first:** every event in the calendar, every note that only its owner can
   read, or only they and whoever they sent it to, every open compliance case that asks for a calendar, and what a
-  legal hold kept of one. Then start 0.43.0 once more, take the eight names out of `CRYPTO_ALLOWED_SUITES`, and run
-  `python dockvault.py update --tag v0.42.1`. It names what is still there.
+  legal hold kept of one. Then take the eight names out of `CRYPTO_ALLOWED_SUITES`, if you have a list there, and run
+  `python dockvault.py update --tag v0.42.1`. It names what is still there. The vault keeps this list itself. If it
+  still names something that is gone, run `python dockvault.py restart` once.
 
 How each of them goes, and what to do if you cannot wait, is under "Going back" in the [release
 notes](docs/release-notes/0.43.0.md).
