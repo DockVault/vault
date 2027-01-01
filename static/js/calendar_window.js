@@ -1282,8 +1282,7 @@
                 title: quiet ? 'Delete this event?' : 'Cancel this event?',
                 box: el('div', 'cal-ask', pick && pick.box, says_),
                 foot: [button('btn btn-secondary', () => W.back(), 'Keep it'),
-                    button('btn btn-danger', act, quiet ? others ? 'Delete for everybody' : 'Delete'
-                        : `Cancel the ${event.all_day ? 'event' : 'meeting'}`)],
+                    button('btn btn-danger', act, quiet ? others ? 'Delete for everybody' : 'Delete' : 'Cancel event')],
             };
         }
 

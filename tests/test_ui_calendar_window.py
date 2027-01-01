@@ -1746,6 +1746,8 @@ def test_one_time_is_cancelled_and_then_the_series(win, people):
     id_ = _series(people, "bob")
     win.open("ada", id_, at("2027-03-08", "09:00") // 1000)
     win.press("Cancel event")
+    win.title("Cancel this event?")
+    assert win.box.locator(".modal-footer button").all_inner_texts() == ["Keep it", "Cancel event"]
     # What becomes of it follows the choice: one goes, of the series the word stays.
     win.says("Everybody invited is told. This one goes out of their calendars.")
     win.box.get_by_label("The whole series").check()
@@ -1753,12 +1755,12 @@ def test_one_time_is_cancelled_and_then_the_series(win, people):
     win.box.get_by_label("This one and all after it").check()
     win.says("Everybody invited is told. These go out of their calendars.")
     win.box.get_by_label("Only this one").check()
-    win.press("Cancel the meeting")
+    win.press("Cancel event")
     win.title("Every week")
     assert [one[2] for one in people.read("bob", id_)["event"]["times"]] == [0, 1, 0, 0]
     win.press("Cancel event")
     win.box.get_by_label("The whole series").check()
-    win.press("Cancel the meeting")
+    win.press("Cancel event")
     expect(win.box.locator(".cal-gone")).to_have_text("Cancelled by you")
     win.open("bob", id_)
     expect(win.box.locator(".cal-gone")).to_have_text("Cancelled by ada")
