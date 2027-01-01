@@ -1324,7 +1324,16 @@
      * `called`: what stands there instead of the name ("You").
      */
     function person({ id, name, photo, called }, options) {
-        if (name) return window.People.chip({ id, username: name, display_name: called, photo }, options);
+        if (name) {
+            const node = window.People.chip({ id, username: name, display_name: called, photo }, options);
+            const text = node.querySelector('.person-name');
+            // Where there is no room for all of it, it goes on below after a dot: "mara." and "lindqvist".
+            if (text) {
+                text.replaceChildren(...(text.textContent.match(/[^.@_]*[.@_]+|[^.@_]+/g) || [])
+                    .flatMap((part) => [part, el('wbr')]).slice(0, -1));
+            }
+            return node;
+        }
         const node = window.People.chip({ id, display_name: unnamed(id) }, options);
         node.querySelector('.person-avatar').dataset.initials = '?';
         if (window.notNamedTitle) node.title = window.notNamedTitle(id);

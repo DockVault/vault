@@ -372,6 +372,7 @@
 .cal-find-who { min-width: 0; padding: .45rem .8rem; border-top: 1px solid var(--surface-3); }
 .cal-find-who b, .cal-find-who small { display: block; overflow-wrap: anywhere; }
 .cal-find-who b { font-weight: 500; }
+.cal .cal-find-who .person-name { overflow: hidden; overflow-wrap: normal; }     /* a word too long for it ends in "..." */
 .cal-find-who small { min-height: 1.3em; font-size: var(--text-xs); color: var(--text-secondary); }
 .cal-find-lane { position: relative; border-top: 1px solid var(--surface-3); border-left: 1px solid var(--surface-3); }
 .cal-find-lane i { position: absolute; top: .45rem; bottom: .45rem; border-radius: 3px; pointer-events: none; }

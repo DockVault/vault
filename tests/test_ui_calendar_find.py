@@ -265,6 +265,38 @@ def test_on_every_screen(opened, skin, width, height):  # noqa: F811
         assert page.evaluate(LOOK) == {"sideways": 0, "cut": [], "close": 0, "small": []}, working
 
 
+# Each name of the list: its text, its title, whether it is cut, and the two letters at each place where a line ends.
+NAMES = """() => [...document.querySelectorAll('.cal-find-who .person-name')].map((name) => {
+    const walk = document.createTreeWalker(name, NodeFilter.SHOW_TEXT), letters = [];
+    while (walk.nextNode()) for (let i = 0; i < walk.currentNode.length; i += 1) {
+        const r = document.createRange();
+        r.setStart(walk.currentNode, i);
+        r.setEnd(walk.currentNode, i + 1);
+        letters.push([r.toString(), r.getBoundingClientRect().top]);
+    }
+    return {text: name.textContent, title: name.closest('[title]').title, cut: name.scrollWidth > name.clientWidth,
+            breaks: letters.slice(1).map((l, i) => (l[1] > letters[i][1] + 4 ? letters[i][0] + l[0] : ''))
+                .filter(Boolean)};
+})"""
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_a_name_goes_on_below_after_a_dot_and_never_in_the_middle_of_a_word(opened, skin):  # noqa: F811
+    """On a phone "mara.lindq" and "vist" stood there. Mutations: the name without its places to break, and one that may
+    break anywhere: each caught."""
+    page = opened(390, 844)
+    names = ["mara.lindqvist", "ines.carvalho", "tomas.reinholt", "noor.haddad", "samuel.adeyemi", "ben",
+             "konstantinopolitanidis", "j.konstantinopolitanidis"]
+    show_find(page, [{"id": n, "name": n} for n in names], {n: HABITS for n in names}, skin=skin, me="mara.lindqvist")
+    expect(page.locator(".cal-find-who")).to_have_count(len(names))
+    seen = page.evaluate(NAMES)
+    assert [s["text"] for s in seen] == [s["title"] for s in seen] == names
+    assert [s["breaks"] for s in seen] == [[".l"], [".c"], [".r"], [".h"], [".a"], [], [], [".k"]]
+    assert [s["cut"] for s in seen] == [n.endswith("konstantinopolitanidis") for n in names]
+    page.set_viewport_size({"width": 1280, "height": 860})
+    assert not any(s["breaks"] or s["cut"] for s in page.evaluate(NAMES))
+
+
 @pytest.mark.parametrize("skin", ["v2", "v1"])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_every_word_can_be_read_here_too(opened, skin, theme):  # noqa: F811
