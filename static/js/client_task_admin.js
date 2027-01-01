@@ -24,6 +24,18 @@ const ClientTaskAdmin = (() => {
     };
     const MODE_WORDS = { blocking: 'Blocking', background: 'Background' };
     const FINISHED = ['done', 'skipped', 'cancelled'];
+    // Whom a change is made for: one of them, and more.
+    const WHOM = {
+        user: ['person', 'people'], vault: ['vault', 'vaults'],
+        'user-in-vault': ['member of a vault', 'members of vaults'],
+    };
+    const BEGINS = {
+        product: 'It begins by itself', admin: 'An administrator starts it',
+        consent: 'Everybody is asked before it begins',
+    };
+    const MEANWHILE = {
+        background: 'people go on working meanwhile', blocking: 'people wait until it is done',
+    };
 
     let data = null;
     let inactiveDays = 30;
@@ -147,6 +159,31 @@ const ClientTaskAdmin = (() => {
         return box;
     }
 
+    function when(iso) {
+        const at = new Date(iso);
+        return isNaN(at.getTime()) ? iso : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    // For how many it runs, how far it is, and what people notice of it, in words.
+    function inWords(task) {
+        const n = task.units, { done, failed } = task.counts;
+        const out = task.counts.skipped + task.counts.cancelled;
+        const [one, more] = WHOM[task.scope] || WHOM.user;
+        const all = `${n.toLocaleString('en')} ${n === 1 ? one : more}`;
+        const says = [];
+        if (!n) says.push('Nobody has this change yet.');
+        else if (done === n) says.push(`It ran for ${all} and is done${n === 1 ? '' : ' for all of them'}.`);
+        else if (!done) says.push(`It runs for ${all} and is not done ${n === 1 ? '' : 'for any of them '}yet.`);
+        else says.push(`It runs for ${all} and is done for ${done.toLocaleString('en')} of them.`);
+        if (failed) says.push(`It failed for ${failed.toLocaleString('en')}.`);
+        if (out) says.push(`It is left out for ${out.toLocaleString('en')}.`);
+        says.push(`${BEGINS[task.trigger]}, and ${MEANWHILE[task.mode]}.`);
+        if (task.deadline && task.deadline.then_blocking) {
+            says.push(`After ${task.deadline.days} days it can no longer be put off.`);
+        }
+        return says.join(' ');
+    }
+
     function identOf(task) { return `${task.key}@${task.version}`; }
 
     function unitsOf(task) {
@@ -216,7 +253,7 @@ const ClientTaskAdmin = (() => {
                 (u.vault && (u.vault.name || u.vault.id)) || '', STATE_WORDS[u.state] || u.state,
                 STATE_WORDS[u.reported_state] || u.reported_state, MODE_WORDS[u.mode] || u.mode,
                 u.items_total === null ? String(u.items_done) : `${u.items_done} of ${u.items_total}`,
-                u.attempts, u.last_error_code || '', u.updated || '']);
+                u.attempts, u.last_error_code || '', u.updated ? when(u.updated) : '']);
         }
         box.appendChild(table('Units', ['', 'Person', 'Vault', 'State', 'Reported', 'Mode', 'Items', 'Failed tries',
             'Error code', 'Updated'], rows));
@@ -249,10 +286,6 @@ const ClientTaskAdmin = (() => {
     function startBlock(task) {
         const box = el('div', 'ct-admin-start');
         box.appendChild(el('h5', null, 'Start'));
-        if (task.trigger !== 'admin') {
-            box.appendChild(el('p', 'text-sm text-secondary', 'This change is not started by an administrator.'));
-            return box;
-        }
         if (task.scope !== 'user') {
             box.appendChild(el('p', 'text-sm text-secondary',
                 'This change is made per vault; start it through the API (POST /admin/client-tasks/start).'));
@@ -291,13 +324,10 @@ const ClientTaskAdmin = (() => {
         const section = el('section', 'ct-admin-task');
         section.dataset.task = identOf(task);
         section.appendChild(el('h4', null, task.says || `${task.key} (version ${task.version})`));
-        const deadline = task.deadline ? `; deadline ${task.deadline.days} days` : '';
-        section.appendChild(el('p', 'text-sm text-secondary',
-            `${task.key} version ${task.version}; started by: ${task.trigger}; for each: ${task.scope}; `
-            + `mode: ${task.mode}${deadline}.`));
+        section.appendChild(el('p', 'text-sm text-secondary ct-admin-words', inWords(task)));
         section.appendChild(countsTable(task));
         section.appendChild(failures(task));
-        section.appendChild(startBlock(task));
+        if (task.trigger === 'admin') section.appendChild(startBlock(task));
         section.appendChild(unitsBlock(task));
         return section;
     }
@@ -359,7 +389,7 @@ const ClientTaskAdmin = (() => {
         idle.appendChild(el('p', 'text-sm text-secondary', 'Their apps cannot make a change until they sign in.'));
         const idleRows = [];
         for (const p of data.inactive.people) {
-            idleRows.push([p.username || p.user_id, p.last_sign_in || 'Never', p.units_waiting]);
+            idleRows.push([p.username || p.user_id, p.last_sign_in ? when(p.last_sign_in) : 'Never', p.units_waiting]);
         }
         const idleColumns = ['Person', 'Last sign-in', 'Changes waiting'];
         idle.appendChild(idleRows.length ? table('Not signed in', idleColumns, idleRows)

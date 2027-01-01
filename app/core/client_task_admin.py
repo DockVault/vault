@@ -190,7 +190,7 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None, clock=None, v
     for task in ct.CATALOG:
         tasks[task.ident] = {
             "key": task.key, "version": task.version, "trigger": task.trigger, "scope": task.scope,
-            "mode": task.mode, "modes": list(task.allowed_modes()), "says": task.says,
+            "mode": task.mode, "modes": list(task.allowed_modes()), "says": task.tells_admins,
             "deadline": ({"days": task.deadline.days, "then_blocking": task.deadline.then_blocking}
                          if task.deadline else None),
             "counts": _zero(), "reported": _zero(), "units": 0, "failures": Counter(), "cannot_run": 0,

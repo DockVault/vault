@@ -19,6 +19,7 @@ import csv
 import dataclasses
 import io
 import json
+import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta
@@ -65,7 +66,7 @@ def _task(key, trigger, scope, mode, done, modes=()):
     return ct.ClientTask(key=key, version=1, trigger=trigger, mode=mode, scope=scope, needs=(),
                          access_before_done=ct.OLD_WAY, steps=(ct.TaskStep("move", tuple(ROUTES)),),
                          audit=("client_task_completed",), derive_done=done, modes=modes,
-                         says=f"The tests' change {key}.")
+                         says=f"Your own change {key}.", tells_admins=f"The tests' change {key}.")
 
 
 @pytest.fixture
@@ -632,6 +633,19 @@ def test_a_unit_started_at_the_same_moment_by_another_request_is_refused_not_an_
     status, data, _raw, _h = _act(world, page, "/admin/client-tasks/start", body)
     assert (status, data["code"]) == (409, "started_meanwhile")
     assert list(_units(world)) == [there] and _audit(world, "client_task_started") == []
+
+
+def test_an_administrator_reads_what_a_change_does_to_other_people_and_never_your(world, tasks):
+    """The page said "Your notes are being changed so that only you can read them." to an administrator. Mutations: the
+    line the person reads is given again, and a task of the catalog without a line for administrators: each caught."""
+    with world.factory() as s:
+        says = {t["key"]: t["says"] for t in cta.overview(s)["tasks"]}
+    assert says == {key: f"The tests' change {key}." for key in ("test.admin", "test.consent", "test.vault")}
+
+
+def test_every_change_of_the_catalog_has_a_line_for_administrators():
+    for task in ct.CATALOG:
+        assert task.tells_admins and not re.search(r"\byours?\b|\byou\b", task.tells_admins, re.I), task.key
 
 
 def test_the_page_reads_at_most_its_limit_of_units_and_says_so(world, page, tasks, monkeypatch):

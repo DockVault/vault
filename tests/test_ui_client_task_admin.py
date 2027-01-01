@@ -228,3 +228,38 @@ def test_nothing_of_the_page_ends_outside_the_window_and_a_wide_table_scrolls(br
         assert errors == []
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("units,counts,task,words", [
+    (0, {}, {}, "Nobody has this change yet. It begins by itself, and people go on working meanwhile."),
+    (1, {"done": 1}, {}, "It ran for 1 person and is done. It begins by itself, and people go on working meanwhile."),
+    (12, {"done": 12}, {"trigger": "admin", "mode": "blocking"},
+     "It ran for 12 people and is done for all of them. An administrator starts it, and people wait until it is done."),
+    (1, {"waiting": 1}, {}, "It runs for 1 person and is not done yet. It begins by itself, and people go on working "
+     "meanwhile."),
+    (12, {"done": 9, "running": 1, "failed": 1, "skipped": 1}, {"scope": "vault"},
+     "It runs for 12 vaults and is done for 9 of them. It failed for 1. It is left out for 1. It begins by itself, and "
+     "people go on working meanwhile."),
+    (3, {"pending": 2, "cancelled": 1}, {"trigger": "consent", "deadline": {"days": 14, "then_blocking": True}},
+     "It runs for 3 people and is not done for any of them yet. It is left out for 1. Everybody is asked before it "
+     "begins, and people go on working meanwhile. After 14 days it can no longer be put off."),
+], ids=["nobody", "one, done", "all done", "one, waiting", "some done", "none done"])
+def test_a_change_is_told_in_words_for_how_many_it_runs_and_how_far_it_is(browser, units, counts, task, words):
+    """It said "notes.encrypt version 1; started by: product; for each: user; mode: background". Mutations: the line of
+    before, and a count that leaves out who failed: each caught."""
+    page_now = {**OVERVIEW, "units": [], "by_person": [], "tasks": [{
+        **OVERVIEW["tasks"][0], "trigger": "product", "mode": "background", "failures": [], **task,
+        "counts": _counts(**counts), "units": units}]}
+    context, page, _stand, errors = _open(browser, handlers=True)
+    try:
+        page.evaluate("(now) => { window.apiRequest = async () => now; }", page_now)
+        page.locator("#act-client-tasks").click()
+        block = page.locator(".ct-admin-task")
+        assert block.locator("h4").inner_text() == "The tests' change."
+        assert block.locator("h4 + p").inner_text() == words
+        # An administrator has nothing to start where it begins by itself.
+        assert block.locator(".ct-admin-start").count() == (1 if task.get("trigger") == "admin" else 0)
+        assert "test.admin" not in page.locator("#client-task-admin").inner_text()
+        assert errors == []
+    finally:
+        context.close()

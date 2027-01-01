@@ -137,6 +137,7 @@ def test_a_task_listed_twice_fails_the_contract():
     ({"why": "x" * 201}, "why is not one line"),
     ({"meanwhile": None}, "meanwhile is not one line"),
     ({"says": " Spaced around. "}, "says is not one line"),
+    ({"tells_admins": "Two\nlines."}, "tells_admins is not one line"),
 ])
 def test_a_definition_out_of_its_set_fails_the_contract(changes, said):
     assert ct.definition_problems(_task()) == []

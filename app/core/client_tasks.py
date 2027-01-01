@@ -37,6 +37,8 @@ A task definition (:class:`ClientTask`):
   delete never runs a vault's unit: it is shared, and its turn and its cursor are the next runner's.
 - ``says``, ``why`` and ``meanwhile``: what the person reads on the standard view, each one plain line: what
   DockVault is doing, why, and what works meanwhile. The app says something general for one left empty.
+- ``tells_admins``: the same change in one line for the administrators' page (app/core/client_task_admin.py), which is
+  about other people: "you" in the three above is the person whose data it is.
 
 **Whose vault it is.** A unit in a vault is its owner's and its direct members' (``vault_members``): access through a
 group (``vault_group_access``) does not make a person a member of the vault for client tasks, whatever the group's
@@ -135,7 +137,7 @@ KEY = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$")
 MAX_KEY_LENGTH = 64
 _STEP_NAME = re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$")
 _ROUTE = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9_./{}-]*$")
-# The longest line of what the person reads of a task (says, why, meanwhile).
+# The longest line of what the person reads of a task (says, why, meanwhile), and of what administrators read.
 MAX_TEXT_LENGTH = 200
 
 
@@ -173,6 +175,7 @@ class ClientTask:
     says: str = ""
     why: str = ""
     meanwhile: str = ""
+    tells_admins: str = ""
     may_run: Optional[Callable] = None
     keeps_old_until_done: Optional[Callable] = None
 
@@ -194,7 +197,8 @@ NOTES_ENCRYPT = ClientTask(
     audit=("note_encrypted",), derive_done=note_takeover.is_done, keeps_old_until_done=note_takeover.keeps_old,
     says="Your notes are being changed so that only you can read them.",
     why="You chose to keep your notes for yourself.",
-    meanwhile="You can read and change your notes as before.")
+    meanwhile="You can read and change your notes as before.",
+    tells_admins="Notes are changed so that only the person they belong to can read them.")
 
 # The tasks the server hands to clients.
 CATALOG: Tuple[ClientTask, ...] = (NOTES_ENCRYPT,)
@@ -319,7 +323,7 @@ def definition_problems(task: ClientTask) -> List[str]:
         problems.append(f"{name}: its items open {task.access_before_done.replace('-', ' ')} before it is done, so it "
                         "names keeps_old_until_done, the server's check that an item's old form is kept until its "
                         "new one is stored")
-    for field_name in ("says", "why", "meanwhile"):
+    for field_name in ("says", "why", "meanwhile", "tells_admins"):
         value = getattr(task, field_name)
         if not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH or value != " ".join(value.split()):
             problems.append(f"{name}: {field_name} is not one line of at most {MAX_TEXT_LENGTH} characters")
