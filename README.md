@@ -1759,6 +1759,11 @@ them, but a README-only reader can miss them (the off-host key backup is always 
   that cookie Secure.
   Nothing in front of the vault may rewrite its pages, scripts or styles (minify them, or add code to them)
   either: the pages name the hash of each, and a browser refuses one that differs.
+  The vault asks every service in front of it to leave them as they are: it sends its pages, scripts, styles, fonts
+  and pictures with `Cache-Control: no-transform`, and Cloudflare, for one, then does not write its own script into a
+  page. Switch off anything there that still writes into pages (a bot check, visitor statistics, a script loader):
+  a page that was written into is no longer the one DockVault released, and the DockVault Verify extension (see the
+  [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not)) warns about it.
 - **Restrict network exposure:** publish only the web/API (and SFTP if used) ports; keep Postgres/Redis on the
   internal network. Keep `INTERNAL_TLS=on` with a `REDIS_PASSWORD`: the vault then reaches both over TLS, checking
   their certificates, and Redis answers no one without the password.

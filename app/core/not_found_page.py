@@ -5,6 +5,7 @@ script of the page, ask for anything), and only for the router's own answer, the
 the part of the vault that is not there for somebody (app/core/admin_access.py) still answers as an address that does
 not exist does. It is text and not HTML: the vault serves no HTML but the pages its signed list of web files names, and
 a browser that checks them would take any other for a page somebody changed (tests/test_documents_listed_only.py).
+Like those pages it asks what stands in front of the vault to change nothing in it (``no-transform``).
 """
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
@@ -23,4 +24,5 @@ def wanted(request: Request, detail: object) -> bool:
 
 
 def answer() -> PlainTextResponse:
-    return PlainTextResponse(SAID, status_code=404, headers={"Cache-Control": "no-store", "Vary": "Accept"})
+    return PlainTextResponse(SAID, status_code=404,
+                             headers={"Cache-Control": "no-store, no-transform", "Vary": "Accept"})

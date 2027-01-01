@@ -1099,6 +1099,10 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
         # The web app's scripts and styles: the browser keeps them and asks at every load whether they are still the
         # same, which their hash answers (app/core/page_files.py). Nothing between the browser and the vault keeps any.
         _mark = response.headers.get('x-page-file-mark')
+        # The web app's own files, which the mark tells, any other page, and an answer whose own code asks for it: what
+        # stands in front of the vault is asked to pass them on as they are (below).
+        _as_it_is = (_mark is not None or 'text/html' in content_type
+                     or 'no-transform' in response.headers.get('cache-control', ''))
         _asked_h = None
         for _pair in request.scope.get('query_string', b'').split(b'&'):
             if _pair[:2] == b'h=':
@@ -1131,6 +1135,15 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
         elif not path.startswith('/static/') or path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
             response.headers['Pragma'] = 'no-cache'
+
+        # `no-transform` (RFC 9111) asks every service in front of the vault to change nothing in the answer. One that
+        # writes a script into a page makes it a page the release's signed list of web files does not name, and a
+        # browser that checks the vault's web code warns. Every file the list names has it, at each of its addresses.
+        # The other answers do not: no list names them, and a proxy that compresses them may go on doing so.
+        if _as_it_is:
+            _kept = response.headers.get('cache-control', '')
+            if 'no-transform' not in _kept:
+                response.headers['Cache-Control'] = f'{_kept}, no-transform' if _kept else 'no-transform'
 
         # The file server's internal resource mark is read above; it is ours alone and never goes to the browser.
         if 'x-page-file-mark' in response.headers:

@@ -341,7 +341,8 @@ def test_the_browser_keeps_scripts_and_styles_and_asks_each_time(vault):
             tag = vault(path, **form)[1]["etag"]
             for status, more in ((200, {}), (304, {"if_none_match": tag}), (206, {"range": "bytes=0-9"})):
                 got, headers, _ = vault(path, **form, **more)
-                assert (got, headers["cache-control"]) == (status, "private, no-cache"), (path, form, status)
+                assert (got, headers["cache-control"]) == (status, "private, no-cache, no-transform"), (
+                    path, form, status)
                 assert not {"pragma", "expires", "last-modified"} & set(headers)
                 assert "Accept-Encoding" in headers["vary"]
 
@@ -352,6 +353,86 @@ def test_the_browser_keeps_scripts_and_styles_and_asks_each_time(vault):
 def test_pages_answers_and_refusals_are_kept_nowhere(vault, path):
     headers = vault(path)[1]
     assert "no-store" in headers["cache-control"] and headers["pragma"] == "no-cache", path
+
+
+# --------------------------------------------------------------------------- nothing on the way changes a file
+
+NEVER = "no-store, no-cache, must-revalidate, max-age=0"
+YEAR = "private, max-age=31536000, immutable"
+# What each address says of keeping its file (None: nothing), where its checksum is not in the address.
+KEEPING = {
+    **{path: "no-store, no-cache, must-revalidate, private"
+       for path in ("/", "/l/a-token", "/p/a-token", "/u/a-token", "/recording")},
+    **{f"/static/{name}": NEVER for name in ("index.html", "note-link.html", "public-link.html", "upload-link.html",
+                                             "recording.html")},
+    "/download-sw.js": NEVER,
+    "/static/js/app.js": "private, no-cache", "/static/css/tokens.css": "private, no-cache",
+    "/static/whats-new.json": None, "/static/assets/fonts/plex-sans-400.woff2": None,
+    "/static/assets/logo.png": None, "/static/assets/dockvault-hero.webp": None,
+}
+
+
+def _and_as_it_is(kept):
+    return f"{kept}, no-transform" if kept else "no-transform"
+
+
+@FORMS
+@pytest.mark.parametrize("path", sorted(KEEPING))
+def test_what_stands_in_front_is_asked_to_change_no_page_and_no_file(vault, path, form):
+    """`no-transform`, beside what was said of keeping it, whichever way it is asked for. A service that writes its
+    script into a page makes it one the signed list of web files does not name."""
+    said = _and_as_it_is(KEEPING[path])
+    status, headers, _ = vault(path, **form)
+    assert (status, headers["cache-control"]) == (200, said)
+    assert ("content-encoding" in headers) is (bool(form) and not path.endswith((".woff2", ".png", ".webp")))
+    tag = {"if_none_match": headers["etag"]}
+    # A page at an address of its own is kept nowhere, and so is never "the same": it is sent whole each time.
+    again = 304 if path.startswith("/static/") else 200
+    for status, more in ((again, tag), (206, {"range": "bytes=0-9"})):
+        got, headers, _ = vault(path, **form, **more)
+        assert (got, headers["cache-control"]) == (status, said), more
+    if path.startswith("/static/"):
+        file = ROOT / path.lstrip("/")
+        h16 = b"h=" + pf.resource_h16(str(file), file.stat()).encode()
+        for status, more in ((200, {}), (304, tag)):
+            got, headers, _ = vault(path, query=h16, **form, **more)
+            assert (got, headers["cache-control"]) == (status, _and_as_it_is(YEAR)), more
+
+
+@pytest.mark.parametrize("path", ["/l/a-token", "/p/a-token", "/u/a-token", "/static/index.html", "/static/js/app.js"])
+def test_a_head_is_told_the_same(vault, path):
+    status, headers, _ = vault(path, "HEAD")
+    assert (status, headers["cache-control"]) == (200, _and_as_it_is(KEEPING[path]))
+
+
+def test_every_file_says_so_and_none_gets_larger_for_it(vault):
+    """Every file under static/ is in the signed list. A proxy that is asked to change nothing compresses nothing, so
+    each file that gets smaller is sent compressed by the vault itself."""
+    files = [file for file in sorted((ROOT / "static").rglob("*")) if file.is_file()]
+    assert len(files) > 150
+    for file in files:
+        status, headers, body = vault("/static/" + file.relative_to(ROOT / "static").as_posix(), accept_encoding="gzip")
+        assert status == 200 and "no-transform" in headers["cache-control"].split(", "), file.name
+        if "content-encoding" not in headers:
+            data = file.read_bytes()
+            assert body == data and len(gzip.compress(data, 9)) > len(data) * 0.9, file.name
+
+
+def test_a_page_that_is_no_file_says_so_too():
+    """The vault has none; the development server's API reference is one."""
+    from starlette.responses import HTMLResponse
+
+    from app.api import api_server
+    app = api_server.SecurityHeadersMiddleware(HTMLResponse("<p>hello</p>"))
+    headers = run_coroutine(_through(app, "/a-page"))[1]
+    assert headers["cache-control"] == "no-store, no-cache, must-revalidate, private, no-transform"
+
+
+@pytest.mark.parametrize("path", ["/health", "/auth/policy", "/branding", "/privacy/recording", "/users/me", "/vaults",
+                                  "/none", "/static/js/none.js", "/static/none.png", "/brand-assets/none.png"])
+def test_the_other_answers_may_be_compressed_on_the_way(vault, path):
+    """No list names them, and the vault compresses none of them."""
+    assert "no-transform" not in vault(path)[1].get("cache-control", ""), path
 
 
 def test_only_the_pages_files_are_ever_compressed(vault):
@@ -407,23 +488,23 @@ def test_a_file_asked_for_under_its_checksum_is_kept_for_a_year(vault):
     path = "/static/js/app.js"
     h16 = pf.resource_h16(str(ROOT / "static" / "js" / "app.js"), os.stat(ROOT / "static" / "js" / "app.js")).encode()
     status, headers, _ = vault(path, query=b"h=" + h16)
-    assert (status, headers["cache-control"]) == (200, "private, max-age=31536000, immutable")
+    assert (status, headers["cache-control"]) == (200, "private, max-age=31536000, immutable, no-transform")
     assert "x-page-file-mark" not in headers
     for q in (b"h=0000000000000000", b""):                       # a wrong checksum, and none at all
         _, back, _ = vault(path, query=q)
-        assert back["cache-control"] == "private, no-cache" and "x-page-file-mark" not in back, q
+        assert back["cache-control"] == "private, no-cache, no-transform" and "x-page-file-mark" not in back, q
     ranged, rh, _ = vault(path, query=b"h=" + h16, range="bytes=0-9")    # a range, right ?h or not
-    assert (ranged, rh["cache-control"]) == (206, "private, no-cache")
+    assert (ranged, rh["cache-control"]) == (206, "private, no-cache, no-transform")
     assert "x-page-file-mark" not in rh
     tag = vault(path, query=b"h=" + h16)[1]["etag"]                      # a 304 answering a right ?h is kept too
     nm, nh, _ = vault(path, query=b"h=" + h16, if_none_match=tag)
-    assert (nm, nh["cache-control"]) == (304, "private, max-age=31536000, immutable")
+    assert (nm, nh["cache-control"]) == (304, "private, max-age=31536000, immutable, no-transform")
     assert "x-page-file-mark" not in nh
     png = "/static/assets/logo-small.png"                               # not scripts and styles alone: a picture too
     ph = pf.resource_h16(str(ROOT / "static" / "assets" / "logo-small.png"),
                          os.stat(ROOT / "static" / "assets" / "logo-small.png")).encode()
     ps, phh, _ = vault(png, query=b"h=" + ph)
-    assert (ps, phh["cache-control"]) == (200, "private, max-age=31536000, immutable")
+    assert (ps, phh["cache-control"]) == (200, "private, max-age=31536000, immutable, no-transform")
 
 
 def test_the_checksum_is_remade_when_the_file_changes(tmp_path):

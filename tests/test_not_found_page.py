@@ -33,6 +33,17 @@ def test_a_browser_gets_sentences_and_a_way_back(path):
     assert "accept" in headers["vary"].lower()                 # what one asker got is not kept for another
 
 
+@pytest.mark.parametrize("path, kept", [
+    ("/no-such-page", "no-store, no-cache, must-revalidate, private"),
+    ("/static/js/no-such-file.js", "no-store, no-cache, must-revalidate, max-age=0"),
+    ("/static/no-such-picture.png", "no-store"),
+])
+def test_what_stands_in_front_is_asked_to_change_nothing_in_it(path, kept):
+    """Like the pages (tests/test_page_files.py). A program's answer is not."""
+    assert _ask(path, accept=BROWSER)[1]["cache-control"] == f"{kept}, no-transform"
+    assert "no-transform" not in _ask(path)[1].get("cache-control", "")
+
+
 def test_the_answer_says_nothing_of_the_address_and_holds_no_markup():
     said = _ask("/no-such-page/%3Cscript%3Ealert(1)%3C/script%3E", accept=BROWSER)[2]
     assert b"<" not in said and said == _ask("/another", accept=BROWSER)[2]

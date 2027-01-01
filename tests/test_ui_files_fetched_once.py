@@ -88,7 +88,7 @@ def test_after_an_update_only_what_changed_is_fetched(vault, page, base_url):  #
     vault.other = None                                                  # the update
     late = page.evaluate("""async (at) => { const r = await fetch(at, { cache: 'reload' });
         return [r.status, r.headers.get('cache-control'), (await r.text()).length]; }""", named)
-    assert late[0] == 200 and late[1] == "private, no-cache" and late[2] < len(before), late
+    assert late[0] == 200 and late[1] == "private, no-cache, no-transform" and late[2] < len(before), late
     vault.asked.clear()
     _visit(page, "/", "#login-form")
     assert _files(vault) == ["/static/js/chat.js"]
