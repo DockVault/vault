@@ -659,6 +659,13 @@
                 .map((t) => ({ t, ...over(week, t.first, t.last) })).filter((p) => p.a >= 0));
             const lanes = new Map(weeks.map((week) => [week[0], bandsOf(week)]));
             const phone = NARROW.matches;
+            const timedOn = (day) => on(day).filter((t) => !t.band && t.first === day);
+            // How many lines of a day are shown: all of them, or one less than fit where "3 more" takes the last.
+            const shownOn = (start, i) => {
+                const bands = lanes.get(start).filter((p) => p.a <= i && i < p.b).map((p) => p.at + 1);
+                const lines = Math.max(0, ...bands) + timedOn(T.addDays(start, i)).length;
+                return lines > S.lines ? S.lines - 1 : S.lines;
+            };
             const table = dayTable(weeks, 'cal-month', 'short', '', (day) => {
                 const c = daySquare('div', day, month, S.day);
                 const start = T.week(day, O.weekStart)[0];
@@ -673,16 +680,18 @@
                     return c;
                 }
                 const here = lanes.get(start).filter((p) => p.a <= i && i < p.b);
-                const timed = on(day).filter((t) => !t.band && t.first === day);
                 const lines = [];
-                for (const p of here) lines[p.at] = monthBand(p, i, start);
+                for (const p of here) {
+                    let days = 1;           // its name runs on over the next days, as far as its bar is drawn there
+                    while (i + days < p.b && p.at < shownOn(start, i + days)) days += 1;
+                    lines[p.at] = monthBand(p, i, start, days);
+                }
                 for (let k = 0; k < lines.length; k += 1) lines[k] = lines[k] || el('div', 'cal-line is-gap');
-                for (const t of timed) lines.push(monthLine(t));
-                const most = S.lines;
-                const tooMany = lines.length > most;
-                c.append(...lines.slice(0, tooMany ? most - 1 : most));
-                if (tooMany) {
-                    const more = `${lines.slice(most - 1).filter((l) => !l.matches('.is-gap')).length} more`;
+                for (const t of timedOn(day)) lines.push(monthLine(t));
+                const most = shownOn(start, i);
+                c.append(...lines.slice(0, most));
+                if (lines.length > most) {
+                    const more = `${lines.slice(most).filter((l) => !l.matches('.is-gap')).length} more`;
                     const m = button('cal-more', more, () => go(day, 'day'), `${more} on ${longDay(day)}`);
                     m.tabIndex = -1;
                     c.append(m);
@@ -714,7 +723,7 @@
             if (!on(S.day).length) under.append(el('p', 'cal-nothing', 'Nothing on this day.'));
             return [card, under];
         }
-        function monthBand(p, i, begins) {
+        function monthBand(p, i, begins, days) {
             const b = eventButton(p.t, 'cal-line is-band');
             const first = i === p.a;
             b.tabIndex = -1;
@@ -722,6 +731,7 @@
             b.classList.toggle('goes-on', i < p.b - 1 || p.t.last > T.addDays(begins, 6));
             const name = el('span', '');
             name.append(...(first ? titled(p.t) : [' ']));
+            if (first && days > 1) { b.classList.add('is-long'); b.style.setProperty('--days', days); }
             b.append(name);
             if (!first) b.setAttribute('aria-hidden', 'true');
             return b;

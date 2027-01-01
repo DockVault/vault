@@ -218,7 +218,8 @@
 .cal-fit .cal-month { height: var(--cal-room, 70vh); }
 .cal-month > .cal-row > b { padding: .45rem .6rem; font-size: 11px; font-weight: 600; color: var(--text-tertiary); }
 .cal-month [data-day] {
-    min-width: 0; padding: .3rem .3rem .2rem; overflow: hidden; border-top: 1px solid var(--surface-3); border-left: 1px solid var(--surface-3);
+    min-width: 0; padding: .3rem .3rem .2rem; border-top: 1px solid var(--surface-3); border-left: 1px solid var(--surface-3);
+    overflow: hidden; overflow: visible clip;        /* to the side for the name of what lasts several days (is-long) */
 }
 .cal-month .cal-row > :first-child { border-left: 0; }
 .cal-month .is-out { background: color-mix(in srgb, var(--surface-1) 75%, var(--surface-0)); }
@@ -243,10 +244,15 @@
 .cal-line time { display: none; margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
 @media (min-width: 1500px) { .cal-line time { display: block; } }
 .cal .cal-line.is-band { border-left: 3px solid var(--k); background: color-mix(in srgb, var(--k) 15%, var(--surface-0)); font-weight: 500; }
-.cal .cal-line.is-band.is-ask { outline: 1px dashed var(--k); outline-offset: -1px; background: var(--surface-0); }
+.cal .cal-line.is-band.is-ask { border: 1px dashed var(--k); border-left: 3px solid var(--k); background: var(--surface-0); }
 .cal .cal-line.is-band.from-before { width: calc(100% + .3rem); margin-left: -.3rem; border-left: 0; }
-.cal .cal-line.is-band.goes-on { width: calc(100% + .3rem); }
+.cal .cal-line.is-band.goes-on { width: calc(100% + .3rem); border-right: 0; }
 .cal .cal-line.is-band.from-before.goes-on { width: calc(100% + .6rem); }
+/* The name of what lasts several days runs on over them: as wide as its bar, above the days it passes. What is pressed
+   below it is the day's own part of the bar. 100% is the room in the first day, --day what each further day adds. */
+.cal .cal-line.is-long { --day: calc(100% + .9rem + 4px); position: relative; z-index: 1; overflow: visible; }
+.cal .cal-line.is-long.from-before { --day: calc(100% + .6rem + 1px); }
+.cal-line.is-long > span { flex: none; width: calc(100% - .3rem + (var(--days) - 1) * var(--day)); pointer-events: none; }
 .cal .cal-line.is-on { background: color-mix(in srgb, var(--k) 26%, var(--surface-0)); }
 .cal .cal-more { padding: 0 .3rem; border: 0; background: none; font-size: 11px; font-weight: 600; color: var(--text-secondary); cursor: pointer; }
 .cal .cal-more:hover { text-decoration: underline; }
