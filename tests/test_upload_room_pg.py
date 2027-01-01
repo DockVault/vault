@@ -3,8 +3,8 @@ in a throwaway container (docker; init_chunked_upload and _receiver_open_session
 
 The storage volume is a stand-in of 100 MiB above its floor; the uploads under way and the routes are real.
 """
+import asyncio
 import inspect
-import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -58,14 +58,18 @@ def _under_way(w, size, received=0, minutes=0):
     return sid
 
 
-def _start(w, size, name="new.bin", **how):
+async def _starting(w, size, name="new.bin", **how):
     db = _session(w)
     try:
-        return run_coroutine(inspect.unwrap(api.init_chunked_upload)(
+        return await inspect.unwrap(api.init_chunked_upload)(
             w.vault, api.ChunkedUploadInit(file_name=name, total_size=size, total_chunks=-(-size // (5 * MIB)), **how),
-            REQUEST, current_user=db.get(m.User, w.owner), db=db, x_vault_password=None))
+            REQUEST, current_user=db.get(m.User, w.owner), db=db, x_vault_password=None)
     finally:
         db.close()
+
+
+def _start(w, size, **how):
+    return run_coroutine(_starting(w, size, **how))
 
 
 def _refused(w, size, **how):
@@ -101,15 +105,13 @@ def test_files_only_declared_keep_nobody_out(person):
 
 
 def test_of_three_large_ones_begun_at_once_the_one_without_room_keeps_what_it_sent(person, volume, monkeypatch):
-    """None has sent anything yet, so all three may begin. The one that finds no room at its end is asked again."""
-    said, begin = [], threading.Barrier(3)
+    """None has sent anything yet, so all three may begin. The one that finds no room at its end is asked again.
 
-    def one(n):
-        begin.wait(30)
-        said.append(_start(person, 40 * MIB, name=f"{n}.bin")["session_id"])
-    threads = [threading.Thread(target=one, args=(n,)) for n in range(3)]
-    [t.start() for t in threads]
-    [t.join(60) for t in threads]
+    The three share one event loop, as in the vault: the places in app/core/upload_pieces.py are given out on one, and
+    with a loop in a thread for each, one of them could miss its turn."""
+    async def at_once():
+        return await asyncio.gather(*(_starting(person, 40 * MIB, name=f"{n}.bin") for n in range(3)))
+    said = [answer["session_id"] for answer in run_coroutine(at_once())]
     assert len(set(said)) == 3, said
     sids = [mine._open(person, 1000) for _ in range(3)]
     assert mine._finish(person, sids[0])["size"] == 1000
