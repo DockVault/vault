@@ -6,6 +6,7 @@
       "name": "A calendar for everybody here",
       "name_says": ["calendar"],
       "plain_name": "What changed for you",
+      "date": "2027-01-02",
       "highlights": [
         {
           "id": "calendar",
