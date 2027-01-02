@@ -1300,14 +1300,14 @@ def test_a_rehash_with_no_turn_free_is_left_to_the_next_sign_in(one_turn, monkey
     free at once it is not made, and the sign-in does not wait for it."""
     from types import SimpleNamespace
     from app.core import password_rehash, security
-    monkeypatch.setattr(H, "THREAD_WAIT_SECONDS", 2)
+    monkeypatch.setattr(H, "THREAD_WAIT_SECONDS", 60)
     monkeypatch.setattr(security, "password_needs_upward_rehash", lambda stored: True)
     index = one_turn.try_take()
     try:
         started = time.monotonic()
         account = SimpleNamespace(id="an-account", password_hash="$argon2id$v=19$m=1024,t=1,p=1$c2FsdA$aGFzaA")
         assert password_rehash.rehash_upward(None, account, "the password") is False
-        assert time.monotonic() - started < 1
+        assert time.monotonic() - started < 30, "it waited for a turn"
     finally:
         one_turn.give_back(index)
 

@@ -1087,9 +1087,9 @@ def test_the_wait_ends_a_margin_before_the_callers_alarm(monkeypatch):
     began = time.monotonic()
     host_operator._wait_for_background_work(started_before)
     assert len(waits) == 1 and waits[0] <= 2 - host_operator.ALARM_MARGIN_SECONDS, waits
-    # It ends before the alarm: the margin is what a loaded host's lateness may use. A wait to the alarm itself, or
-    # for the whole email, runs into it.
-    assert time.monotonic() - began < 2
+    # The time it was given ends before the alarm, by the margin. The clock only catches a wait for the whole email,
+    # a minute: a loaded host is late by seconds.
+    assert time.monotonic() - began < 30
     calls.clear()
     monkeypatch.setattr(signal, "alarm", lambda seconds: calls.append(seconds) or 0, raising=False)
     assert host_operator.wait_budget() == host_operator.WAIT_SECONDS and calls == [0], "no alarm set: none is set"

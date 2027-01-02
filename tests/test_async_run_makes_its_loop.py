@@ -234,7 +234,7 @@ def test_a_loop_made_after_the_last_attempt_was_given_up_calls_nothing(monkeypat
 
 
 def test_a_loop_that_cannot_be_made_gives_its_own_error_at_once(monkeypatch):
-    monkeypatch.setattr(_async_run, "MAKE_GRACE", 5.0, raising=False)
+    monkeypatch.setattr(_async_run, "MAKE_GRACE", 60.0, raising=False)
 
     def refuse():
         raise OSError("no sockets left")
@@ -246,7 +246,7 @@ def test_a_loop_that_cannot_be_made_gives_its_own_error_at_once(monkeypatch):
     started = time.monotonic()
     with pytest.raises(OSError, match="no sockets left"):
         run_coroutine(coro, timeout=5)
-    assert time.monotonic() - started < 2, "the error comes back, not a wait for the grace and a retry"
+    assert time.monotonic() - started < 30, "the error comes back, not a wait for the grace and a retry"
     assert inspect.getcoroutinestate(coro) == "CORO_CLOSED"
     with pytest.raises(OSError, match="no sockets left"):
         _async_run.call_with_a_running_loop_in_a_worker(lambda: 1, timeout=5)

@@ -257,7 +257,7 @@ def test_the_names_lookup_is_held_to_the_deadline_and_nothing_is_posted_after_it
     released, posted = threading.Event(), []
 
     def slow_lookup(endpoint):
-        released.wait(5)
+        released.wait(60)
         return None
 
     class Opener:
@@ -270,7 +270,7 @@ def test_the_names_lookup_is_held_to_the_deadline_and_nothing_is_posted_after_it
     monkeypatch.setattr(wp, "_get_opener", lambda: Opener())
     started = time.monotonic()
     assert wp.send(_sub(Browser(), "ok/x"), _notice(), ttl=60, timeout=0.3) == wp.FAILED
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 30, "it waited the lookup's minute out"
     released.set()
     for t in threading.enumerate():
         if t.name == "push-send":
@@ -348,11 +348,11 @@ def test_the_answer_is_read_only_to_a_small_cap(tmp_path, monkeypatch):
 
 def test_a_service_that_does_not_answer_is_given_up_within_the_time(tmp_path, monkeypatch):
     with push_service(tmp_path, monkeypatch) as service:
-        service.slow_seconds = 4
+        service.slow_seconds = 10
         started = time.monotonic()
         answer = {}
         assert wp.send(_sub(Browser(), "slow/x"), _notice(), ttl=60, timeout=2, answer=answer) == wp.FAILED
-        assert time.monotonic() - started < 3
+        assert time.monotonic() - started < 9
     assert answer == {"perhaps": True}, "it has the notice, and may show it"
 
 

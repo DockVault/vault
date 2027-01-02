@@ -283,7 +283,7 @@ def test_a_server_that_hangs_or_says_its_pulse_stopped_counts_as_gone():
         silent.listen()
         began = time.monotonic()
         assert ms.healthy(ms.Server("127.0.0.1", silent.getsockname()[1], "vault", SECRET)) is False
-        assert time.monotonic() - began < 2
+        assert time.monotonic() - began < 15                 # it would say nothing for ever
 
 
 def test_the_lookup_of_a_name_that_is_gone_is_not_waited_for(monkeypatch):
@@ -316,7 +316,7 @@ def test_one_that_answers_a_byte_at_a_time_is_not_waited_for():
         with conn:
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
             try:
-                for _ in range(100):
+                for _ in range(600):
                     conn.sendall(b"x")
                     time.sleep(0.1)
             except OSError:
@@ -328,7 +328,7 @@ def test_one_that_answers_a_byte_at_a_time_is_not_waited_for():
         began = time.monotonic()
         with pytest.raises(ms.Unreachable):
             ms._request(ms.Server("127.0.0.1", listener.getsockname()[1], "vault", SECRET), "GET", "/", seconds=0.6)
-        assert time.monotonic() - began < 1.5
+        assert time.monotonic() - began < 30, "it listened the minute out"
 
 
 def test_all_who_ask_at_once_are_one_question(monkeypatch):

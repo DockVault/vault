@@ -120,7 +120,7 @@ def test_a_real_answer_is_read_to_its_end(monkeypatch, answer, verdict):
     assert asked[0].startswith(b"GET /health HTTP/1.") and f"Host: localhost:{port}\r\n".encode() in asked[0]
 
 
-@pytest.mark.parametrize("answer", [None, [OK + b'{"status":"'] + [b"x"] * 100 + [b'"}']],
+@pytest.mark.parametrize("answer", [None, [OK + b'{"status":"'] + [b"x"] * 1200 + [b'"}']],
                          ids=["nothing", "a byte at a time"])
 def test_one_that_has_not_answered_in_time_is_not_healthy(monkeypatch, answer):
     """The time is for the whole answer. Mutation: a limit for each step only: caught."""
@@ -129,7 +129,7 @@ def test_one_that_has_not_answered_in_time_is_not_healthy(monkeypatch, answer):
     monkeypatch.setenv("API_USE_HTTPS", "false")
     monkeypatch.setattr(healthcheck, "ANSWERS_WITHIN", 0.4)
     started = time.monotonic()
-    assert healthcheck.main() == 1 and time.monotonic() - started < 3
+    assert healthcheck.main() == 1 and time.monotonic() - started < 30
 
 
 def test_a_server_that_never_agrees_on_tls_is_not_waited_for(monkeypatch):
@@ -138,7 +138,7 @@ def test_a_server_that_never_agrees_on_tls_is_not_waited_for(monkeypatch):
     monkeypatch.setenv("API_USE_HTTPS", "true")
     monkeypatch.setattr(healthcheck, "ANSWERS_WITHIN", 0.4)
     started = time.monotonic()
-    assert healthcheck.main() == 1 and time.monotonic() - started < 3
+    assert healthcheck.main() == 1 and time.monotonic() - started < 30
 
 
 @pytest.mark.parametrize("at", ["127.0.0.1", "::1"])

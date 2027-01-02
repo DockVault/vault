@@ -2621,19 +2621,19 @@ def test_a_push_service_that_hangs_holds_the_stop_no_longer_than_it_is_given_and
 
     def send(sub, body, **kw):
         entered.set()
-        gate.wait(20)
+        gate.wait(60)
         return wp.SENT
 
     monkeypatch.setattr(wp, "send", send)
     try:
         for conv in (w.cid, w.gid):
             pn.later(pn.Job(pn.MESSAGE, str(conv), str(w.ada), (str(w.bob),)))
-        assert entered.wait(10)
+        assert entered.wait(30)
         [thread] = pn._lane_threads["messages"]
         capsys.readouterr()
         began = time.monotonic()
         pn.stop(0.5)
-        assert time.monotonic() - began < 5
+        assert time.monotonic() - began < 30                     # and not the minute the service hangs
         assert "stopped before 2 notice(s) were sent" in capsys.readouterr().out
     finally:
         gate.set()
@@ -2753,18 +2753,18 @@ def test_a_message_and_a_call_return_while_a_push_service_hangs(lanes, monkeypat
     w = lanes
     _device(w, w.bob)
     _device(w, w.ada)
-    entered, gate = threading.Event(), threading.Event()
+    entered, gate, given_up = threading.Event(), threading.Event(), threading.Event()
 
     def hangs(sub, body, **kw):
         entered.set()
-        gate.wait(15)
+        if not gate.wait(60):
+            given_up.set()
         return wp.SENT
 
     monkeypatch.setattr(wp, "send", hangs)
     try:
-        started = time.monotonic()
         _post(w, w.ada, w.cid)
-        assert entered.wait(5)                                   # the message's notice hangs at the service
+        assert entered.wait(30)                                  # the message's notice hangs at the service
         with _db(w) as db:
             out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                          current_user=_me(db, w.ada), db=db)
@@ -2773,7 +2773,8 @@ def test_a_message_and_a_call_return_while_a_push_service_hangs(lanes, monkeypat
             chat_router.answer_call(call_id, joining(TAB_B), current_user=_me(db, w.bob),
                                     db=db)
         _post(w, w.bob, w.cid, "on my way")
-        assert time.monotonic() - started < 3
+        # Not by the clock: whoever waited for the service would be here only after it was given up.
+        assert not given_up.is_set()
     finally:
         gate.set()
 
